@@ -41,6 +41,14 @@ minutes).
 | `readInsituTemperatures.py` | in situ profiles on the IASI pressure grid (GRUAN), with per-level lon/lat/time |
 | `ims_averaging_kernels.py` | kernel expansion, cumulative DOFS, altitude solver, plot |
 
+## Try it
+`example_data/` holds real Lindenberg data for 1 January 2016 (2 IMS granules
+and 5 GRUAN sondes, 28 MB); see `example_data/README.md`:
+
+```bash
+python stratospheric_temp_mudb_daily.py example_data/config.json -i 0 -v
+```
+
 ## Data layout expected
 - IMS: `<iasi_path>/YYYY/MM/DD/*.nc` (one file per 50-scan-line granule)
 - GRUAN: `<insitu_path>/YYYY/*.nc` (launch date taken from the file name;

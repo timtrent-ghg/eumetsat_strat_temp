@@ -1,0 +1,13 @@
+{
+  "iasi_path": "example_data/IMS",
+  "iasi_type": "IMS",
+  "insitu_path": "example_data/GRUAN/LIN",
+  "insitu_type": "GRUAN",
+  "collocation_radius_km": 100,
+  "collocation_window_minutes": 180,
+
+  "start_date": "2016-01-01",
+  "end_date": "2016-01-01",
+  "output_path": "output",
+  "collocation_level_hpa": null
+}
