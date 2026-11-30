@@ -3,8 +3,8 @@
   "iasi_type": "IMS",
   "insitu_path": "/path/to/gruan",
   "insitu_type": "GRUAN",
-  "collocation_radius_km": 25,
-  "collocation_window_minutes": 60,
+  "collocation_radius_km": 100,
+  "collocation_window_minutes": 180,
 
   "start_date": "2007-06-01",
   "end_date": "2016-12-31",
