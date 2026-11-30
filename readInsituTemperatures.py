@@ -26,11 +26,14 @@ GRUAN is implemented as the demonstration.
 
 import datetime
 import glob
+import logging
 import os
 import re
 
 import netCDF4
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 _FLOAT = re.compile(r'[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?')
 _EPOCH = datetime.datetime(1970, 1, 1)
@@ -117,15 +120,24 @@ def read_gruan_temperatures(path, dates, pressure_grid):
     GRUAN_N_AVG samples) components:
     sqrt(u_cor_temp**2 + u_std_temp**2 / GRUAN_N_AVG).
     The profile's launch time is the time origin of the ``time`` variable
-    (not the nominal time in the file name).
+    (not the nominal time in the file name).  Several files for the same
+    ascent (reprocessed versions) are reduced to the most recent one;
+    the number dropped is returned as ``n_duplicates``.
     """
     grid = np.asarray(pressure_grid, 'f8')
     nlev = grid.size
-    rec = {k: [] for k in ('fname', 'site', 'site_lon', 'site_lat',
-                           'site_alt', 'launch_time', 'tph_km', 'T',
-                           'T_err', 'alt', 'lon', 'lat', 'time')}
+    keys = ('fname', 'site', 'site_lon', 'site_lat', 'site_alt',
+            'launch_time', 'tph_km', 'T', 'T_err', 'alt', 'lon', 'lat',
+            'time')
+
+    # GRUAN can hold several files of the same ascent (reprocessed
+    # versions, e.g. ..._1-000-001.nc, ..._1-000-003.nc, ..._2-000-002.nc).
+    # Keep one per (site, launch time): the most recently processed.
+    best = {}
+    n_files = 0
 
     for fname in _gruan_files(path, dates):
+        n_files += 1
         with netCDF4.Dataset(fname, 'r') as f:
             meta = {k: getattr(f, k) for k in f.ncattrs()}
             v = f.variables
@@ -140,39 +152,51 @@ def read_gruan_temperatures(path, dates, pressure_grid):
             lon = _nan(v['lon'][:])
             lat = _nan(v['lat'][:])
             tv = v['time']
-            t = _epoch_from_units(tv.units, _nan(tv[:]),
-                                  getattr(tv, 'calendar', 'gregorian'))
-            launch = _epoch_from_units(tv.units, [0.],
-                                       getattr(tv, 'calendar',
-                                               'gregorian'))[0]
+            cal = getattr(tv, 'calendar', 'gregorian')
+            t = _epoch_from_units(tv.units, _nan(tv[:]), cal)
+            launch = _epoch_from_units(tv.units, [0.], cal)[0]
 
         if (np.isfinite(p) & np.isfinite(T)).sum() < 10:
             continue
 
-        site_lon = _first_float(meta.get('g.MeasuringSystem.Longitude'),
-                                np.nanmean(lon[:5]))
-        site_lat = _first_float(meta.get('g.MeasuringSystem.Latitude'),
-                                np.nanmean(lat[:5]))
+        site = str(meta.get('g.General.SiteCode') or
+                   os.path.basename(fname).split('-')[0])
+        rec = {
+            'fname': os.path.basename(fname),
+            'site': site,
+            'site_lon': _first_float(meta.get('g.MeasuringSystem.Longitude'),
+                                     np.nanmean(lon[:5])),
+            'site_lat': _first_float(meta.get('g.MeasuringSystem.Latitude'),
+                                     np.nanmean(lat[:5])),
+            'site_alt': _first_float(meta.get('g.MeasuringSystem.Altitude')),
+            'launch_time': launch,
+            'tph_km': _first_float(
+                meta.get('g.Ascent.TropopauseHeight')) / 1e3,
+            'T': interp_to_grid(grid, p, T),
+            'T_err': interp_to_grid(grid, p, T_err),
+            'alt': interp_to_grid(grid, p, alt),
+            'lon': _interp_lon(grid, p, lon),
+            'lat': interp_to_grid(grid, p, lat),
+            'time': interp_to_grid(grid, p, t),
+        }
+        # ISO timestamps sort chronologically; file name breaks ties
+        version = (str(meta.get('g.General.Timestamp', '')),
+                   rec['fname'])
+        key = (site, launch)
+        if key not in best or version > best[key][0]:
+            if key in best:
+                log.info("%s supersedes %s", rec['fname'],
+                         best[key][1]['fname'])
+            best[key] = (version, rec)
+        else:
+            log.info("%s is an older version of %s, skipped", rec['fname'],
+                     best[key][1]['fname'])
 
-        rec['fname'].append(os.path.basename(fname))
-        rec['site'].append(str(meta.get('g.General.SiteCode') or
-                               os.path.basename(fname).split('-')[0]))
-        rec['site_lon'].append(site_lon)
-        rec['site_lat'].append(site_lat)
-        rec['site_alt'].append(
-            _first_float(meta.get('g.MeasuringSystem.Altitude')))
-        rec['launch_time'].append(launch)
-        rec['tph_km'].append(
-            _first_float(meta.get('g.Ascent.TropopauseHeight')) / 1e3)
-        rec['T'].append(interp_to_grid(grid, p, T))
-        rec['T_err'].append(interp_to_grid(grid, p, T_err))
-        rec['alt'].append(interp_to_grid(grid, p, alt))
-        rec['lon'].append(_interp_lon(grid, p, lon))
-        rec['lat'].append(interp_to_grid(grid, p, lat))
-        rec['time'].append(interp_to_grid(grid, p, t))
-
-    out = {'status': len(rec['site']) > 0, 'pres': grid}
-    for k, vals in rec.items():
+    recs = [best[k][1] for k in sorted(best, key=lambda k: (k[1], k[0]))]
+    out = {'status': len(recs) > 0, 'pres': grid,
+           'n_duplicates': n_files - len(recs)}
+    for k in keys:
+        vals = [r[k] for r in recs]
         if k in ('fname', 'site'):
             out[k] = np.array(vals, dtype=object)
         elif k in ('T', 'T_err', 'alt', 'lon', 'lat', 'time'):

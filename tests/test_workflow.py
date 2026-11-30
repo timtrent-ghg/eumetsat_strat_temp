@@ -82,7 +82,8 @@ def make_ims(path):
     return n_ker
 
 
-def make_gruan(path, u_temp=None, launch='2014-06-23 11:00:00'):
+def make_gruan(path, u_temp=None, launch='2014-06-23 11:00:00',
+               timestamp=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     n = 3000
     t = np.arange(n, dtype='f8')
@@ -107,6 +108,8 @@ def make_gruan(path, u_temp=None, launch='2014-06-23 11:00:00'):
         if u_temp is not None:
             var('u_temp', np.full(n, u_temp))
         f.setncattr('g.General.SiteCode', 'LIN')
+        if timestamp:
+            f.setncattr('g.General.Timestamp', timestamp)
         f.setncattr('g.MeasuringSystem.Longitude', '14.12 degE')
         f.setncattr('g.MeasuringSystem.Latitude', '52.21 degN')
         f.setncattr('g.MeasuringSystem.Altitude', '98.0 m')
@@ -212,6 +215,28 @@ def test_gruan_uses_file_uncertainty_and_site_code(tmp_path):
     inside = (GRID > 6) & (GRID < 990)
     assert np.allclose(s['T_err'][0, inside], 0.7)
     assert s['site'][0] == 'LIN'
+
+
+def test_gruan_reprocessed_duplicates_keep_newest(tmp_path):
+    # same ascent in three files (as GRUAN's _1-000-001/_1-000-003/_2-000-002)
+    d = tmp_path / '2014'
+    stem = 'LIN-RS-01_2_RS92-GDP_002_20140623T110000_%s.nc'
+    make_gruan(d / (stem % '1-000-001'), u_temp=0.3,
+               timestamp='2016-03-16T05:08:49')
+    make_gruan(d / (stem % '1-000-003'), u_temp=0.9,
+               timestamp='2016-03-24T16:47:45')       # newest
+    make_gruan(d / (stem % '2-000-002'), u_temp=0.5,
+               timestamp='2016-03-16T10:11:24')
+    # an unrelated ascent 6 h later must survive
+    make_gruan(d / 'LIN-RS-01_2_RS92-GDP_002_20140623T170000_1-000-001.nc',
+               launch='2014-06-23 17:00:00', u_temp=0.3)
+    s = rs.read_insitu_temperatures(str(tmp_path), 'GRUAN',
+                                    [datetime.date(2014, 6, 23)], GRID)
+    assert s['site'].size == 2 and s['n_duplicates'] == 2
+    inside = (GRID > 6) & (GRID < 990)
+    assert np.allclose(s['T_err'][0, inside], 0.9)       # newest version
+    assert s['fname'][0].endswith('1-000-003.nc')
+    assert s['launch_time'][1] - s['launch_time'][0] == 6 * 3600
 
 
 def test_unknown_types(data):
