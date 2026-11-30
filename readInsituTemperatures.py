@@ -112,9 +112,12 @@ def _gruan_files(path, dates):
 def read_gruan_temperatures(path, dates, pressure_grid):
     """GRUAN radiosonde temperature profiles on the IASI pressure grid.
 
-    The temperature uncertainty combines the correlated and the random
-    (averaged over GRUAN_N_AVG samples) components:
+    The temperature uncertainty is the file's total ``u_temp``; if absent
+    it is rebuilt from the correlated and the random (averaged over
+    GRUAN_N_AVG samples) components:
     sqrt(u_cor_temp**2 + u_std_temp**2 / GRUAN_N_AVG).
+    The profile's launch time is the time origin of the ``time`` variable
+    (not the nominal time in the file name).
     """
     grid = np.asarray(pressure_grid, 'f8')
     nlev = grid.size
@@ -128,8 +131,11 @@ def read_gruan_temperatures(path, dates, pressure_grid):
             v = f.variables
             p = _nan(v['press'][:])
             T = _nan(v['temp'][:])
-            T_err = np.sqrt(_nan(v['u_cor_temp'][:])**2 +
-                            _nan(v['u_std_temp'][:])**2 / GRUAN_N_AVG)
+            if 'u_temp' in v:
+                T_err = _nan(v['u_temp'][:])     # GRUAN total uncertainty
+            else:
+                T_err = np.sqrt(_nan(v['u_cor_temp'][:])**2 +
+                                _nan(v['u_std_temp'][:])**2 / GRUAN_N_AVG)
             alt = _nan(v['alt'][:])
             lon = _nan(v['lon'][:])
             lat = _nan(v['lat'][:])
@@ -149,7 +155,8 @@ def read_gruan_temperatures(path, dates, pressure_grid):
                                 np.nanmean(lat[:5]))
 
         rec['fname'].append(os.path.basename(fname))
-        rec['site'].append(os.path.basename(fname).split('-')[0])
+        rec['site'].append(str(meta.get('g.General.SiteCode') or
+                               os.path.basename(fname).split('-')[0]))
         rec['site_lon'].append(site_lon)
         rec['site_lat'].append(site_lat)
         rec['site_alt'].append(

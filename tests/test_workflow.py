@@ -82,7 +82,7 @@ def make_ims(path):
     return n_ker
 
 
-def make_gruan(path):
+def make_gruan(path, u_temp=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     n = 3000
     t = np.arange(n, dtype='f8')
@@ -104,6 +104,9 @@ def make_gruan(path):
         var('alt', 100. + t * 5)
         var('lon', SITE[0] + 1e-4 * t)
         var('lat', SITE[1] + 1e-4 * t)
+        if u_temp is not None:
+            var('u_temp', np.full(n, u_temp))
+        f.setncattr('g.General.SiteCode', 'LIN')
         f.setncattr('g.MeasuringSystem.Longitude', '14.12 degE')
         f.setncattr('g.MeasuringSystem.Latitude', '52.21 degN')
         f.setncattr('g.MeasuringSystem.Altitude', '98.0 m')
@@ -188,6 +191,17 @@ def test_gruan(data):
     none = rs.read_insitu_temperatures(str(data['insitu']), 'GRUAN',
                                        [datetime.date(2014, 6, 1)], GRID)
     assert not none['status']
+
+
+def test_gruan_uses_file_uncertainty_and_site_code(tmp_path):
+    # real GRUAN files carry u_temp and a SiteCode attribute; the file name
+    # may have been prefixed/renamed
+    make_gruan(tmp_path / '2014/renamed_20140623T110000.nc', u_temp=0.7)
+    s = rs.read_insitu_temperatures(str(tmp_path), 'GRUAN',
+                                    [datetime.date(2014, 6, 23)], GRID)
+    inside = (GRID > 6) & (GRID < 990)
+    assert np.allclose(s['T_err'][0, inside], 0.7)
+    assert s['site'][0] == 'LIN'
 
 
 def test_unknown_types(data):
