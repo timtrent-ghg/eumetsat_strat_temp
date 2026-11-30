@@ -1,0 +1,194 @@
+"""Read in situ temperature profiles and put them on the IASI vertical grid.
+
+``read_insitu_temperatures(path, insitu_type, dates, pressure_grid)``
+returns one dictionary, whatever the in situ record, with ``n`` profiles:
+
+    status                  bool
+    fname, site             (n,) str
+    site_lon, site_lat      (n,) degrees
+    site_alt                (n,) m
+    launch_time             (n,) seconds since 1970-01-01 00:00:00 UTC
+    tph_km                  (n,) tropopause height (km), NaN if unknown
+    pres                    (nlev,) the IASI pressure grid (hPa)
+    T, T_err                (n, nlev) temperature and uncertainty (K) on
+                            ``pres`` (NaN outside the sounding's range)
+    alt                     (n, nlev) altitude (m)
+    lon, lat                (n, nlev) position at each level (degrees)
+    time                    (n, nlev) time at each level (s since 1970)
+
+Records with only a ground site (no profile geometry) fill ``lon``, ``lat``
+and ``time`` with NaN; collocation then uses ``site_lon``/``site_lat``/
+``launch_time``.  Add a new record type by writing a reader that returns
+this dictionary and registering it in ``INSITU_READERS``.
+
+GRUAN is implemented as the demonstration.
+"""
+
+import datetime
+import glob
+import os
+import re
+
+import netCDF4
+import numpy as np
+
+_FLOAT = re.compile(r'[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?')
+_EPOCH = datetime.datetime(1970, 1, 1)
+_UNIT_SECONDS = {'second': 1., 'seconds': 1., 'minute': 60.,
+                 'minutes': 60., 'hour': 3600., 'hours': 3600.,
+                 'day': 86400., 'days': 86400.}
+
+# GRUAN random temperature uncertainty is averaged over this many samples
+GRUAN_N_AVG = 10
+
+
+def _nan(x):
+    return np.array(np.ma.filled(np.ma.asarray(x).astype('f8'), np.nan))
+
+
+def _first_float(text, default=np.nan):
+    m = _FLOAT.search(str(text))
+    return float(m.group()) if m else default
+
+
+def _epoch_from_units(units, values, calendar='gregorian'):
+    """CF time values ('<unit> since <date>') -> seconds since 1970."""
+    unit = units.partition(' since ')[0].strip().lower()
+    ref = netCDF4.num2date(0, units=units, calendar=calendar)
+    ref = datetime.datetime(ref.year, ref.month, ref.day, ref.hour,
+                            ref.minute, ref.second)
+    return (ref - _EPOCH).total_seconds() + \
+        np.asarray(values, 'f8') * _UNIT_SECONDS[unit]
+
+
+def interp_to_grid(pgrid, p, y):
+    """Linear interpolation in log(p) onto ``pgrid``; NaN outside the range
+    of valid data."""
+    ok = np.isfinite(p) & (p > 0) & np.isfinite(y)
+    if ok.sum() < 2:
+        return np.full(pgrid.shape, np.nan)
+    order = np.argsort(p[ok], kind='stable')
+    return np.interp(np.log(pgrid), np.log(p[ok][order]), y[ok][order],
+                     left=np.nan, right=np.nan)
+
+
+def _interp_lon(pgrid, p, lon):
+    """Interpolate longitude across the dateline."""
+    ok = np.isfinite(lon)
+    unwrapped = np.full(lon.shape, np.nan)
+    unwrapped[ok] = np.rad2deg(np.unwrap(np.deg2rad(lon[ok])))
+    out = interp_to_grid(pgrid, p, unwrapped)
+    return (out + 180.) % 360. - 180.
+
+
+# ---------------------------------------------------------------------
+# GRUAN
+# ---------------------------------------------------------------------
+def _gruan_file_date(fname):
+    base = os.path.basename(fname)
+    m = re.search(r'(\d{4})(\d{2})(\d{2})T\d{6}', base)
+    if not m:
+        m = re.search(r'_(\d{4})(\d{2})(\d{2})', base)
+    if not m:
+        return None
+    return datetime.date(*(int(g) for g in m.groups()))
+
+
+def _gruan_files(path, dates):
+    """GRUAN files for the given dates: ``<path>/YYYY/*.nc`` (or
+    ``<path>/*.nc`` if there is no year directory)."""
+    wanted = set(dates)
+    files = []
+    for year in sorted({d.year for d in wanted}):
+        folder = os.path.join(path, str(year))
+        if not os.path.isdir(folder):
+            folder = path
+        for fname in sorted(glob.glob(os.path.join(folder, "*.nc"))):
+            if _gruan_file_date(fname) in wanted and fname not in files:
+                files.append(fname)
+    return files
+
+
+def read_gruan_temperatures(path, dates, pressure_grid):
+    """GRUAN radiosonde temperature profiles on the IASI pressure grid.
+
+    The temperature uncertainty combines the correlated and the random
+    (averaged over GRUAN_N_AVG samples) components:
+    sqrt(u_cor_temp**2 + u_std_temp**2 / GRUAN_N_AVG).
+    """
+    grid = np.asarray(pressure_grid, 'f8')
+    nlev = grid.size
+    rec = {k: [] for k in ('fname', 'site', 'site_lon', 'site_lat',
+                           'site_alt', 'launch_time', 'tph_km', 'T',
+                           'T_err', 'alt', 'lon', 'lat', 'time')}
+
+    for fname in _gruan_files(path, dates):
+        with netCDF4.Dataset(fname, 'r') as f:
+            meta = {k: getattr(f, k) for k in f.ncattrs()}
+            v = f.variables
+            p = _nan(v['press'][:])
+            T = _nan(v['temp'][:])
+            T_err = np.sqrt(_nan(v['u_cor_temp'][:])**2 +
+                            _nan(v['u_std_temp'][:])**2 / GRUAN_N_AVG)
+            alt = _nan(v['alt'][:])
+            lon = _nan(v['lon'][:])
+            lat = _nan(v['lat'][:])
+            tv = v['time']
+            t = _epoch_from_units(tv.units, _nan(tv[:]),
+                                  getattr(tv, 'calendar', 'gregorian'))
+            launch = _epoch_from_units(tv.units, [0.],
+                                       getattr(tv, 'calendar',
+                                               'gregorian'))[0]
+
+        if (np.isfinite(p) & np.isfinite(T)).sum() < 10:
+            continue
+
+        site_lon = _first_float(meta.get('g.MeasuringSystem.Longitude'),
+                                np.nanmean(lon[:5]))
+        site_lat = _first_float(meta.get('g.MeasuringSystem.Latitude'),
+                                np.nanmean(lat[:5]))
+
+        rec['fname'].append(os.path.basename(fname))
+        rec['site'].append(os.path.basename(fname).split('-')[0])
+        rec['site_lon'].append(site_lon)
+        rec['site_lat'].append(site_lat)
+        rec['site_alt'].append(
+            _first_float(meta.get('g.MeasuringSystem.Altitude')))
+        rec['launch_time'].append(launch)
+        rec['tph_km'].append(
+            _first_float(meta.get('g.Ascent.TropopauseHeight')) / 1e3)
+        rec['T'].append(interp_to_grid(grid, p, T))
+        rec['T_err'].append(interp_to_grid(grid, p, T_err))
+        rec['alt'].append(interp_to_grid(grid, p, alt))
+        rec['lon'].append(_interp_lon(grid, p, lon))
+        rec['lat'].append(interp_to_grid(grid, p, lat))
+        rec['time'].append(interp_to_grid(grid, p, t))
+
+    out = {'status': len(rec['site']) > 0, 'pres': grid}
+    for k, vals in rec.items():
+        if k in ('fname', 'site'):
+            out[k] = np.array(vals, dtype=object)
+        elif k in ('T', 'T_err', 'alt', 'lon', 'lat', 'time'):
+            out[k] = np.array(vals, 'f8').reshape(len(vals), nlev)
+        else:
+            out[k] = np.array(vals, 'f8')
+    return out
+
+
+# ---------------------------------------------------------------------
+# dispatch
+# ---------------------------------------------------------------------
+INSITU_READERS = {
+    'GRUAN': read_gruan_temperatures,
+}
+
+
+def read_insitu_temperatures(path, insitu_type, dates, pressure_grid):
+    """Read all in situ profiles of ``insitu_type`` launched on ``dates``
+    (list of datetime.date) on ``pressure_grid`` (hPa)."""
+    try:
+        reader = INSITU_READERS[insitu_type.upper()]
+    except KeyError:
+        raise ValueError("unknown in situ type %r, expected one of %s" %
+                         (insitu_type, sorted(INSITU_READERS)))
+    return reader(path, dates, pressure_grid)
