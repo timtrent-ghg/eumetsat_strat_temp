@@ -29,10 +29,14 @@ and, optionally:
     end_date                    last day, "YYYY-MM-DD" (default 2016-12-31)
     output_path                 output directory (default ".")
     cost_threshold              IMS cost function limit (default 1000)
-    collocation_level_hpa       use the in situ position/time at this
-                                pressure level instead of the launch
-                                site/time (needs a record with profile
-                                geometry, e.g. GRUAN; default null)
+    collocation_level_hpa       pressure (hPa) of the point in the in situ
+                                profile used for collocation, e.g. 100: the
+                                balloon's longitude, latitude and time at
+                                that level give the x, y, t reference.
+                                null or "surface" (default) uses the launch
+                                site and launch time.  Needs a record with
+                                profile geometry (GRUAN); also settable with
+                                -l/--level-hpa, which overrides the config.
 
 Collocation: distance dx between each IASI profile and the in situ
 reference point is the haversine great-circle distance; profiles are kept
@@ -85,6 +89,8 @@ UNITS = {
     'site_lon': 'degrees_east', 'site_lat': 'degrees_north',
     'site_alt': 'm', 'tph_km': 'km', 'alt': 'm', 'dx_km': 'km',
     'dt_minutes': 'minutes (IASI - in situ)',
+    'ref_lon': 'degrees_east', 'ref_lat': 'degrees_north',
+    'ref_time': 'seconds since 1970-01-01 00:00:00 UTC',
 }
 
 
@@ -93,6 +99,17 @@ UNITS = {
 # ---------------------------------------------------------------------
 def parse_date(text):
     return datetime.datetime.strptime(str(text), "%Y-%m-%d").date()
+
+
+def parse_level(value):
+    """None / "surface" -> None (launch point); otherwise pressure in hPa."""
+    if value is None or str(value).strip().lower() in ('surface', 'launch',
+                                                        'none', 'null', ''):
+        return None
+    level = float(value)
+    if level <= 0:
+        raise ValueError("collocation level must be a positive pressure")
+    return level
 
 
 def load_config(path):
@@ -115,7 +132,8 @@ def load_config(path):
         raise ValueError("end_date is before start_date")
     cfg.setdefault('output_path', '.')
     cfg.setdefault('cost_threshold', 1000.)
-    cfg.setdefault('collocation_level_hpa', None)
+    cfg['collocation_level_hpa'] = parse_level(
+        cfg.get('collocation_level_hpa'))
     return cfg
 
 
@@ -145,14 +163,39 @@ def haversine_km(lon1, lat1, lon2, lat2):
     return 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(a))
 
 
+def _wrap_lon(lon):
+    return (lon + 180.) % 360. - 180.
+
+
 def reference_points(insitu, level_hpa=None):
-    """Position and time of each in situ profile used for collocation:
-    the launch site/time, or the profile position at ``level_hpa``."""
+    """Longitude, latitude and time of the point in each in situ profile
+    used for collocation.
+
+    level_hpa None : launch site and launch time.
+    level_hpa      : the profile's position and time at that pressure,
+                     interpolated linearly in log(p) between the two
+                     neighbouring levels of the IASI grid.  NaN for
+                     profiles that do not reach that level (those sondes
+                     then produce no matches).
+    """
     if level_hpa is None:
         return (insitu['site_lon'], insitu['site_lat'],
                 insitu['launch_time'])
-    k = int(np.abs(np.log(insitu['pres']) - np.log(level_hpa)).argmin())
-    return insitu['lon'][:, k], insitu['lat'][:, k], insitu['time'][:, k]
+    lp = np.log(insitu['pres'])
+    x = np.log(level_hpa)
+    if not lp[0] <= x <= lp[-1]:
+        raise ValueError("collocation level %g hPa is outside the grid "
+                         "(%g-%g hPa)" % (level_hpa, insitu['pres'][0],
+                                          insitu['pres'][-1]))
+    k = int(np.clip(np.searchsorted(lp, x), 1, lp.size - 1))
+    w = (x - lp[k - 1]) / (lp[k] - lp[k - 1])
+
+    def at_level(a):
+        return a[:, k - 1] + w * (a[:, k] - a[:, k - 1])
+
+    lon0, lon1 = insitu['lon'][:, k - 1], insitu['lon'][:, k]
+    lon = _wrap_lon(lon0 + w * _wrap_lon(lon1 - lon0))
+    return lon, at_level(insitu['lat']), at_level(insitu['time'])
 
 
 def collocate(lon, lat, time, ref_lon, ref_lat, ref_time,
@@ -204,12 +247,19 @@ def process_day(cfg, date):
     acc = {'iasi': {k: [] for k in IASI_PROFILE_KEYS},
            'insitu': {k: [] for k in INSITU_PROFILE_KEYS},
            'orbit_file': [], 'dx_km': [], 'dt_minutes': [],
+           'ref_lon': [], 'ref_lat': [], 'ref_time': [],
            'ak_index': [], 'ak': []}
     n_kernels = 0
 
     if insitu['status']:
         ref_lon, ref_lat, ref_time = reference_points(
             insitu, cfg['collocation_level_hpa'])
+        unusable = int((np.isnan(ref_lon) | np.isnan(ref_lat) |
+                        np.isnan(ref_time)).sum())
+        if unusable:
+            log.warning("%s: %d profile(s) do not reach %s hPa and are "
+                        "not used", date, unusable,
+                        cfg['collocation_level_hpa'])
         for fname in orbit_files:
             orbit = read_iasi_orbit(fname, cfg['iasi_type'],
                                     cfg['cost_threshold'],
@@ -237,6 +287,9 @@ def process_day(cfg, date):
                                              dtype=object))
             acc['dx_km'].append(dx)
             acc['dt_minutes'].append(dt)
+            acc['ref_lon'].append(ref_lon[j])
+            acc['ref_lat'].append(ref_lat[j])
+            acc['ref_time'].append(ref_time[j])
 
             # expand kernels only for the matched profiles
             rows = orbit['ak_index'][i]
@@ -272,6 +325,10 @@ def process_day(cfg, date):
                                    (nlev,) if k in per_level else ())
     res['match']['dx_km'] = cat(acc['dx_km'])
     res['match']['dt_minutes'] = cat(acc['dt_minutes'])
+    # the in situ point (x, y, t) each match was collocated at
+    res['match']['ref_lon'] = cat(acc['ref_lon'])
+    res['match']['ref_lat'] = cat(acc['ref_lat'])
+    res['match']['ref_time'] = cat(acc['ref_time'])
     return res
 
 
@@ -296,6 +353,10 @@ def write_h5(fname, res, cfg):
                              'collocation_level_hpa'):
             v = cfg[k]
             h.attrs[k] = "none" if v is None else v
+        level = cfg['collocation_level_hpa']
+        h.attrs['collocation_reference'] = (
+            "in situ launch site and launch time" if level is None else
+            "in situ profile position and time at %g hPa" % level)
         h.attrs['date'] = res['date'].isoformat()
         h.attrs['n_matches'] = res['n_matches']
         h.attrs['created'] = datetime.datetime.now(
@@ -317,6 +378,19 @@ def output_file(cfg, date):
     return os.path.join(cfg['output_path'], date.strftime("%Y/%m"), name)
 
 
+def _level_arg(text):
+    """Command-line value for -l: a pressure (float) or 'surface'.
+    (None is reserved for "option not given".)"""
+    if text.strip().lower() in ('surface', 'launch'):
+        return 'surface'
+    try:
+        parse_level(text)
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a positive pressure in "
+                                         "hPa or 'surface', got %r" % text)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("config", help="JSON configuration file")
@@ -327,6 +401,10 @@ def main(argv=None):
     parser.add_argument("--n-days", action="store_true",
                         help="print the number of days in the range "
                              "(for sizing the array job) and exit")
+    parser.add_argument("-l", "--level-hpa", type=_level_arg, default=None,
+                        help="pressure (hPa) of the point in the in situ "
+                             "profile used for collocation, or 'surface' "
+                             "for the launch point; overrides the config")
     parser.add_argument("--overwrite", action="store_true",
                         help="redo days that already have an output file")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -335,6 +413,8 @@ def main(argv=None):
                         format="%(asctime)s %(message)s")
 
     cfg = load_config(args.config)
+    if args.level_hpa is not None:
+        cfg['collocation_level_hpa'] = parse_level(args.level_hpa)
     if args.n_days:
         print(len(date_range(cfg['start_date'], cfg['end_date'])))
         return 0

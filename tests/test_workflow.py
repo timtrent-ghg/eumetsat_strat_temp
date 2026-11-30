@@ -250,15 +250,74 @@ def test_window_excludes(data):
         assert h.attrs['n_matches'] == 0
 
 
-def test_radius_and_level(data):
+def test_radius(data):
     # tight radius keeps only the profiles within ~5 km of the site
     with h5py.File(run(data, collocation_radius_km=5)) as h:
         assert 0 < h.attrs['n_matches'] < N_RET - 2
-    # collocating at 100 hPa uses the (drifted) position/time at that level
+
+
+def test_collocation_level(data):
+    # launch-based reference
+    with h5py.File(run(data)) as h:
+        n0, dt0 = h.attrs['n_matches'], h['match/dt_minutes'][:]
+        assert h['match/ref_lon'][:].tolist() == [SITE[0]] * n0
+        assert 'launch site' in h.attrs['collocation_reference']
+    # In the synthetic sonde p falls from 1000 to 5 hPa over 3000 s, so it
+    # reaches 100 hPa after 3000*ln(10)/ln(200) s = 21.7 min, drifted by
+    # 1e-4 deg per second.  The reference point must be exactly there, not
+    # at the nearest grid level.
+    secs = 3000 * np.log(1000 / 100.) / np.log(1000 / 5.)
     with h5py.File(run(data, extra=['--overwrite'],
                        collocation_level_hpa=100)) as h:
-        assert h.attrs['n_matches'] > 0
         assert h.attrs['collocation_level_hpa'] == 100
+        assert 'at 100 hPa' in h.attrs['collocation_reference']
+        assert h['match/ref_lon'].attrs['units'] == 'degrees_east'
+        assert np.allclose(h['match/ref_lon'][:], SITE[0] + 1e-4 * secs,
+                           atol=2e-4)
+        assert np.allclose(h['match/ref_lat'][:], SITE[1] + 1e-4 * secs,
+                           atol=2e-4)
+        # dt is now relative to the time at 100 hPa: ~21.7 min later
+        assert np.allclose(h['match/dt_minutes'][:], dt0 - secs / 60.,
+                           atol=0.05)
+        assert h.attrs['n_matches'] == n0
+
+
+def test_level_cli_overrides_config(data):
+    # config says surface, command line says 100 hPa
+    with h5py.File(run(data, extra=['-l', '100'])) as h:
+        assert h.attrs['collocation_level_hpa'] == 100
+    with h5py.File(run(data, extra=['--overwrite', '-l', 'surface'],
+                       collocation_level_hpa=100)) as h:
+        assert h.attrs['collocation_level_hpa'] == 'none'
+
+
+def test_level_changes_matches(data):
+    # IASI is ~60 min after the launch but only ~38 min after the sonde
+    # passed 100 hPa, so a 50 minute window rejects every profile when the
+    # launch is the reference and accepts them all when 100 hPa is.
+    with h5py.File(run(data, collocation_window_minutes=50)) as h:
+        assert h.attrs['n_matches'] == 0
+    with h5py.File(run(data, extra=['--overwrite'],
+                       collocation_window_minutes=50,
+                       collocation_level_hpa=100)) as h:
+        assert h.attrs['n_matches'] == N_RET - 2
+
+
+def test_level_validation(data):
+    assert wf.parse_level(None) is None
+    assert wf.parse_level('Surface') is None
+    assert wf.parse_level('100') == 100.0
+    with pytest.raises(ValueError):
+        wf.parse_level(-5)
+    with pytest.raises(SystemExit):          # bad command-line value
+        wf.main(['config.json', '-l', 'high'])
+    insitu = rs.read_insitu_temperatures(str(data['insitu']), 'GRUAN',
+                                         [datetime.date(2014, 6, 23)], GRID)
+    with pytest.raises(ValueError):          # outside the IASI grid
+        wf.reference_points(insitu, 5000.)
+    # above the balloon's burst height: profile has no point there -> NaN
+    lon, lat, t = wf.reference_points(insitu, 1.0)
+    assert np.isnan(lon).all() and np.isnan(t).all()
 
 
 def test_config_errors(data):

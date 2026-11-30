@@ -14,6 +14,20 @@ python stratospheric_temp_mudb_daily.py config.json --n-days   # size of the arr
 python stratospheric_temp_mudb_daily.py config.json   # uses $SLURM_ARRAY_TASK_ID
 ```
 
+Choose the point in the GRUAN profile used for collocation with
+`collocation_level_hpa` in the config, or `-l/--level-hpa` (overrides the
+config):
+
+```bash
+python stratospheric_temp_mudb_daily.py config.json -i 42 -l 100       # position/time at 100 hPa
+python stratospheric_temp_mudb_daily.py config.json -i 42 -l surface   # launch site and time (default)
+```
+
+At the chosen pressure the balloon's longitude, latitude and time are
+interpolated (log p) and used as the x, y, t reference for dx and dt.
+Sondes that do not reach the level are skipped. The reference actually used
+for every match is saved as `/match/ref_lon`, `ref_lat`, `ref_time`.
+
 Index 0 is `start_date` (default 2007-06-01; default `end_date` 2016-12-31).
 Days that already have an output file are skipped (`--overwrite` to redo);
 a day with no IASI data writes nothing. See `config_example.json` for the
