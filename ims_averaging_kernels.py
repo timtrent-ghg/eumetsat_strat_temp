@@ -1,10 +1,10 @@
 """Reconstruct and analyse IASI IMS averaging kernels (temperature and
 water vapour).
 
-``read_ims_l2(path, 'q')`` (see ims_iasi.py) returns the kernels as stored
-in the files (``w_ak``/``t_ak``) together with the eigenvectors
-(``evecs_w``/``evecs_t``).  ``expand_ak`` turns these into full
-level x level kernel matrices.
+The IMS files store the kernels in a compressed form (``ak_t``/``ak_w``)
+together with eigenvectors (``evecs_t``/``evecs_w``).  ``expand_ak`` turns
+these into full level x level kernel matrices; readIasiTemperatures.py
+uses it to build the temperature kernels.
 
 Extracted from the legacy plot_ims_aks_Tprof.py / matchupProcessor_v3.py.
 """

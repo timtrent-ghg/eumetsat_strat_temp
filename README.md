@@ -16,7 +16,6 @@ year, month, radius in km, +/- time window in minutes).
 | `readIasiTemperatures.py` | one IASI orbit: T, uncertainty, a priori, cloud, lon/lat/time, reconstructed averaging kernels `(nkernels, nlev, nlev)` + `ak_index` map |
 | `readInsituTemperatures.py` | in situ profiles on the IASI pressure grid (GRUAN), with per-level lon/lat/time |
 | `ims_averaging_kernels.py` | kernel expansion, cumulative DOFS, altitude solver, plot |
-| `ims_iasi.py` | legacy IMS TCWV / water vapour reader and helpers |
 
 ## Data layout expected
 - IMS: `<iasi_path>/YYYY/MM/DD/*.nc` (one file per orbit)

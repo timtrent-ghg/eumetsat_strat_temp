@@ -38,7 +38,6 @@ import netCDF4
 import numpy as np
 
 from ims_averaging_kernels import expand_ak
-from ims_iasi import ims_apriori
 
 # per-profile arrays that are subset together when selecting profiles
 IASI_PROFILE_KEYS = ('lon', 'lat', 'time', 'T', 'T_err', 'T_ap', 'Ts',
@@ -50,6 +49,15 @@ _IMS_ORIGIN = (datetime.datetime(2000, 1, 1) -
                datetime.datetime(1970, 1, 1)).total_seconds()
 _IMS_FILL = -32768.
 _IMS_LAT_BANDS = np.arange(18) * 10 - 85
+
+
+def ims_apriori(ap, p, lats, lat_bands):
+    """Interpolate zonal-band a priori profiles (nbands, nlev) to the
+    latitudes of the soundings -> (nlats, nlev)."""
+    ap_new = np.zeros([lats.size, p.size])
+    for zz in range(p.size):
+        ap_new[:, zz] = np.interp(lats, lat_bands, ap[:, zz])
+    return ap_new
 
 
 def _nan(x):
