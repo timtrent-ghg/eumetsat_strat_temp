@@ -39,15 +39,44 @@ minutes).
 | `stratospheric_temp_mudb_daily.py` | workflow: config, day selection, haversine collocation + time filter, HDF5 output |
 | `readIasiTemperatures.py` | one IASI file: T, uncertainty, a priori, cloud, lon/lat/time, reconstructed averaging kernels `(nkernels, nlev, nlev)` + `ak_index` map |
 | `readInsituTemperatures.py` | in situ profiles on the IASI pressure grid (GRUAN), with per-level lon/lat/time |
-| `ims_averaging_kernels.py` | kernel expansion, cumulative DOFS, altitude solver, plot |
+| `ims_averaging_kernels.py` | kernel expansion, applying a kernel to a profile, cumulative DOFS, altitude solver |
+| `plot_collocations.py` | plots of the collocated profiles and kernels |
+| `run_example.py` | one-command self-test and plots on `example_data/` |
 
-## Try it
+## Try it (before setting up JASMIN paths)
 `example_data/` holds real Lindenberg data for 1 January 2016 (2 IMS granules
-and 5 GRUAN sondes, 28 MB); see `example_data/README.md`:
+and 5 GRUAN sondes, 28 MB; see `example_data/README.md`). One command runs the
+collocation, checks the answer and draws the plots:
 
 ```bash
-python stratospheric_temp_mudb_daily.py example_data/config.json -i 0 -v
+pip install -r requirements.txt
+python run_example.py            # writes ./example_output
 ```
+
+Expected end of the output:
+
+```
+3. checking the result
+   [PASS] 71 collocated profiles  (got 71)
+   ...
+ALL CHECKS PASSED
+```
+
+It writes `example_output/collocations/2016/01/*.h5` (the collocations),
+`example_output/plots/*.png` and `example_output/config_used.json`, which you
+can copy as the starting point for the real configuration. Reference copies
+of the plots are in `example_data/expected_output/`.
+
+Plots (`plot_collocations.py`, also usable on any output file with
+`python plot_collocations.py file.h5 -o plots/`):
+
+| File | Shows |
+|------|-------|
+| `profiles_N.png` | IASI retrieval, a priori, GRUAN and GRUAN smoothed with the IASI kernel; IASI minus GRUAN with and without the kernel |
+| `ak_N.png` | reconstructed temperature averaging kernels and cumulative DOFS against altitude |
+| `ak_matrix_N.png` | the kernel matrix |
+| `statistics.png` | mean and std of IASI minus GRUAN over all matches |
+| `map.png` | IASI footprints, launch site and sonde drift |
 
 ## Data layout expected
 - IMS: `<iasi_path>/YYYY/MM/DD/*.nc` (one file per 50-scan-line granule)

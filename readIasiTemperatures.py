@@ -35,11 +35,19 @@ registered but not implemented yet, see ``read_pwlr_orbit``.
 import datetime
 import glob
 import os
+import warnings
 
 import netCDF4
 import numpy as np
 
 from ims_averaging_kernels import expand_ak
+
+# The IMS files carry missing_value / valid_max attributes that cannot be
+# cast to the (integer) variable type; netCDF4 then warns once per variable.
+# The values are not needed (fill values are handled in _nan below).
+warnings.filterwarnings(
+    "ignore", message=r"WARNING: (missing_value|valid_max|valid_min) "
+                      r"not used")
 
 # per-profile arrays that are subset together when selecting profiles
 IASI_PROFILE_KEYS = ('lon', 'lat', 'time', 'T', 'T_err', 'T_ap', 'Ts',

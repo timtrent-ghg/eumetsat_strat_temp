@@ -17,6 +17,9 @@ python stratospheric_temp_mudb_daily.py example_data/config.json -i 0 -v
 Expected result: 71 matches (39 from the 09:29 UTC overpass with the 10:48
 sonde, 32 from the 19:17 UTC overpass with the 16:48 sonde).
 
+Or run everything, with checks and plots, in one go: `python run_example.py`.
+`expected_output/` holds the plots that run produces, for comparison.
+
 ## Contents
 - **IMS**: 2 granules of Metop-A IASI/AMSU/MHS (IMS v2.1) that pass within
   15 km of Lindenberg (09:26-09:33 UTC and 19:14-19:21 UTC); the other

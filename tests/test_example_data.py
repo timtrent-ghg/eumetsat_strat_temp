@@ -52,3 +52,33 @@ def test_100hpa_reference(tmp_path):
 def test_tight_criteria(tmp_path):
     with run(tmp_path, collocation_radius_km=25) as h:
         assert h.attrs["n_matches"] == 3
+
+
+def test_plots_are_written(tmp_path):
+    import plot_collocations as pc
+    run(tmp_path).close()
+    h5 = next((tmp_path / "out").rglob("*.h5"))
+    files = pc.make_all(str(h5), str(tmp_path / "plots"))
+    names = sorted(Path(f).name for f in files)
+    assert names == ["ak_1.png", "ak_2.png", "ak_matrix_1.png",
+                     "ak_matrix_2.png", "map.png", "profiles_1.png",
+                     "profiles_2.png", "statistics.png"]
+    for f in files:
+        data = Path(f).read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 20000
+
+
+def test_plot_cli_without_matches(tmp_path):
+    import plot_collocations as pc
+    with run(tmp_path, collocation_radius_km=1) as h:
+        assert h.attrs["n_matches"] == 0
+    h5 = next((tmp_path / "out").rglob("*.h5"))
+    assert pc.main([str(h5), "-o", str(tmp_path / "p")]) == 1
+
+
+def test_run_example_script(tmp_path, capsys):
+    import run_example
+    assert run_example.main(["-o", str(tmp_path / "ex"), "--no-plots"]) == 0
+    out = capsys.readouterr().out
+    assert "ALL CHECKS PASSED" in out and "FAIL" not in out
+    assert (tmp_path / "ex/config_used.json").is_file()

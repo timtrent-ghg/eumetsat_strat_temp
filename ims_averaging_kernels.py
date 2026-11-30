@@ -43,6 +43,21 @@ def cumulative_dofs(ak):
     return ak.diagonal()[::-1].cumsum()[::-1]
 
 
+def smooth_profile(x_ap, ak, x_true):
+    """A profile as IASI would see it: x_ap + A (x_true - x_ap).
+
+    Only levels where ``x_true`` (e.g. a radiosonde) is valid are used;
+    elsewhere the true state is taken to equal the a priori, and the
+    result is NaN.  Rows of ``ak`` are the retrieved levels, columns the
+    true levels.
+    """
+    ok = np.isfinite(x_true) & np.isfinite(x_ap)
+    out = np.full(np.shape(x_ap), np.nan)
+    out[ok] = x_ap[ok] + np.asarray(ak, float)[np.ix_(ok, ok)] @ \
+        (x_true[ok] - x_ap[ok])
+    return out
+
+
 def surface_level(p, psurf):
     """Index of the level nearest the surface pressure."""
     return int(np.abs(p - psurf).argmin())
@@ -113,7 +128,7 @@ def alt_grav(s_alt, lat, t, p_levs):
 
 
 def plot_t_ak(T_ak, alts, cdofs, outfile, title=None, tph_km=None,
-              dofmax=12, ymax=70):
+              dofmax=12, ymax=70, dpi=300):
     """Plot temperature averaging kernels and cumulative DOFS vs altitude.
 
     T_ak  : (n, n) kernel, alts : (n,) altitude in km, cdofs : (n,).
@@ -123,7 +138,7 @@ def plot_t_ak(T_ak, alts, cdofs, outfile, title=None, tph_km=None,
     import matplotlib.pyplot as plt
 
     n = alts.size
-    fig = plt.figure(figsize=(10, 5), dpi=300)
+    fig = plt.figure(figsize=(10, 5), dpi=dpi)
     ax1 = fig.add_subplot(121)
     cm = plt.get_cmap('nipy_spectral_r')
     for i in range(n):
