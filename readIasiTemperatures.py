@@ -1,4 +1,6 @@
-"""Read IASI temperature profiles, one orbit (file) at a time.
+"""Read IASI temperature profiles, one file at a time.
+
+For IMS a file is a 50-scan-line granule of an orbit (e.g. ``..._000_049-v0210.nc``).
 
 ``read_iasi_orbit(fname, iasi_type)`` returns a dictionary:
 
@@ -88,8 +90,12 @@ def read_ims_orbit(fname, cost_thresh=1000., reconstruct_ak=True):
         v = f.variables
 
         # IFOVs with a retrieval, then those passing the cost threshold
-        btd = np.ma.getdata(v['btd_flag'][:])
-        sel_all = np.flatnonzero(btd == 0)
+        # (do_retrieval is identical to btd_flag == 0 in the files checked)
+        if 'do_retrieval' in v:
+            retrieved = np.ma.getdata(v['do_retrieval'][:]) == 1
+        else:
+            retrieved = np.ma.getdata(v['btd_flag'][:]) == 0
+        sel_all = np.flatnonzero(retrieved)
         if sel_all.size == 0:
             return orbit
         jy = _nan(v['jy'][:])

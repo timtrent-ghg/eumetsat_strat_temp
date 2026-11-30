@@ -1,9 +1,16 @@
 #!/usr/bin/env python
-"""Collocate IASI temperature profiles with in situ profiles for one month
-and write the matches to an HDF5 file.
+"""Collocate IASI temperature profiles with in situ profiles for ONE DAY and
+write the matches to an HDF5 file.  Designed for SLURM array jobs: the
+integer index (``-i``, or $SLURM_ARRAY_TASK_ID) selects the day from the
+range start_date .. end_date (default 2007-06-01 .. 2016-12-31), index 0
+being the start date.
 
 Usage:
-    python stratospheric_temp_mudb_monthly.py config.json
+    python stratospheric_temp_mudb_daily.py config.json -i 42
+    python stratospheric_temp_mudb_daily.py config.json --n-days   # array size
+
+    #SBATCH --array=0-3500
+    python stratospheric_temp_mudb_daily.py config.json   # uses the task id
 
 The JSON file contains:
 
@@ -13,13 +20,13 @@ The JSON file contains:
     insitu_path                 directory holding the in situ data
                                 (<insitu_path>/YYYY/*.nc for GRUAN)
     insitu_type                 e.g. "GRUAN"
-    year                        YYYY
-    month                       MM (e.g. "01", "07", 11)
     collocation_radius_km       collocation radius (km)
     collocation_window_minutes  collocation time window, +/- minutes
 
 and, optionally:
 
+    start_date                  first day, "YYYY-MM-DD" (default 2007-06-01)
+    end_date                    last day, "YYYY-MM-DD" (default 2016-12-31)
     output_path                 output directory (default ".")
     cost_threshold              IMS cost function limit (default 1000)
     collocation_level_hpa       use the in situ position/time at this
@@ -30,15 +37,18 @@ and, optionally:
 Collocation: distance dx between each IASI profile and the in situ
 reference point is the haversine great-circle distance; profiles are kept
 when dx <= radius and |dt| <= window (dt = IASI time - in situ time).
+In situ profiles from the day before and after are included so that
+matches across midnight are found.
 
-Output ``stratospheric_temp_mudb_<iasi>_vs_<insitu>_<YYYYMM>.h5``: one
-entry per match under /iasi, /insitu and /match, plus /pressure.  Averaging
-kernels are stored once per kernel in /iasi/ak (nkernels, nlev, nlev) with
-/iasi/ak_index (nmatches,) pointing at them (-1 = no kernel).
+Output: <output_path>/YYYY/MM/stratospheric_temp_mudb_<iasi>_vs_<insitu>_
+YYYYMMDD.h5 with one entry per match under /iasi, /insitu and /match, plus
+/pressure.  Averaging kernels are stored once per kernel in /iasi/ak
+(nkernels, nlev, nlev) with /iasi/ak_index (nmatches,) pointing at them
+(-1 = no kernel).  A day that already has an output file is skipped unless
+--overwrite is given; a day with no IASI data writes nothing.
 """
 
 import argparse
-import calendar
 import datetime
 import json
 import logging
@@ -56,10 +66,11 @@ from readInsituTemperatures import read_insitu_temperatures
 log = logging.getLogger("stratospheric_temp_mudb")
 
 EARTH_RADIUS_KM = 6371.0
+DEFAULT_START = "2007-06-01"
+DEFAULT_END = "2016-12-31"
 
 REQUIRED = ('iasi_path', 'iasi_type', 'insitu_path', 'insitu_type',
-            'year', 'month', 'collocation_radius_km',
-            'collocation_window_minutes')
+            'collocation_radius_km', 'collocation_window_minutes')
 
 INSITU_PROFILE_KEYS = ('site', 'fname', 'site_lon', 'site_lat', 'site_alt',
                        'launch_time', 'tph_km', 'T', 'T_err', 'alt', 'lon',
@@ -78,8 +89,12 @@ UNITS = {
 
 
 # ---------------------------------------------------------------------
-# configuration
+# configuration and date selection
 # ---------------------------------------------------------------------
+def parse_date(text):
+    return datetime.datetime.strptime(str(text), "%Y-%m-%d").date()
+
+
 def load_config(path):
     with open(path) as fobj:
         cfg = json.load(fobj)
@@ -88,25 +103,35 @@ def load_config(path):
         raise ValueError("config is missing: " + ", ".join(missing))
     cfg['iasi_type'] = str(cfg['iasi_type']).upper()
     cfg['insitu_type'] = str(cfg['insitu_type']).upper()
-    cfg['year'] = int(cfg['year'])
-    cfg['month'] = int(cfg['month'])
-    if not 1 <= cfg['month'] <= 12:
-        raise ValueError("month must be 1-12")
     cfg['collocation_radius_km'] = float(cfg['collocation_radius_km'])
     cfg['collocation_window_minutes'] = float(
         cfg['collocation_window_minutes'])
     if cfg['collocation_radius_km'] <= 0 or \
        cfg['collocation_window_minutes'] <= 0:
         raise ValueError("radius and time window must be positive")
+    cfg['start_date'] = parse_date(cfg.get('start_date', DEFAULT_START))
+    cfg['end_date'] = parse_date(cfg.get('end_date', DEFAULT_END))
+    if cfg['end_date'] < cfg['start_date']:
+        raise ValueError("end_date is before start_date")
     cfg.setdefault('output_path', '.')
     cfg.setdefault('cost_threshold', 1000.)
     cfg.setdefault('collocation_level_hpa', None)
     return cfg
 
 
-def month_dates(year, month):
-    ndays = calendar.monthrange(year, month)[1]
-    return [datetime.date(year, month, d + 1) for d in range(ndays)]
+def date_range(start, end):
+    """All days from ``start`` to ``end`` inclusive."""
+    return [start + datetime.timedelta(days=i)
+            for i in range((end - start).days + 1)]
+
+
+def select_date(cfg, index):
+    """The day for a (0-based) array index."""
+    dates = date_range(cfg['start_date'], cfg['end_date'])
+    if not 0 <= index < len(dates):
+        raise IndexError("index %d is outside 0..%d (%s to %s)" %
+                         (index, len(dates) - 1, dates[0], dates[-1]))
+    return dates[index]
 
 
 # ---------------------------------------------------------------------
@@ -157,29 +182,24 @@ def collocate(lon, lat, time, ref_lon, ref_lat, ref_time,
 
 
 # ---------------------------------------------------------------------
-# monthly workflow
+# one day
 # ---------------------------------------------------------------------
-def process_month(cfg):
-    """Read one month of IASI and in situ data and collocate them."""
-    dates = month_dates(cfg['year'], cfg['month'])
+def process_day(cfg, date):
+    """Read one day of IASI and the surrounding in situ data and
+    collocate them.  Returns None if there is no IASI data for the day."""
     one_day = datetime.timedelta(days=1)
 
-    orbit_files = {d: list_iasi_orbits(cfg['iasi_path'], cfg['iasi_type'], d)
-                   for d in dates}
-    first = next((fs[0] for fs in orbit_files.values() if fs), None)
-    if first is None:
-        raise FileNotFoundError("no %s data found below %s for %04d-%02d" %
-                                (cfg['iasi_type'], cfg['iasi_path'],
-                                 cfg['year'], cfg['month']))
-    grid = read_iasi_pressure_grid(first, cfg['iasi_type'])
+    orbit_files = list_iasi_orbits(cfg['iasi_path'], cfg['iasi_type'], date)
+    if not orbit_files:
+        return None
+    grid = read_iasi_pressure_grid(orbit_files[0], cfg['iasi_type'])
 
-    # sondes launched the day before/after can match profiles at the
-    # month boundaries
     insitu = read_insitu_temperatures(
         cfg['insitu_path'], cfg['insitu_type'],
-        [dates[0] - one_day] + dates + [dates[-1] + one_day], grid)
-    log.info("%d %s profiles read", insitu['site'].size
-             if insitu['status'] else 0, cfg['insitu_type'])
+        [date - one_day, date, date + one_day], grid)
+    log.info("%s: %d %s profiles, %d IASI files", date,
+             insitu['site'].size if insitu['status'] else 0,
+             cfg['insitu_type'], len(orbit_files))
 
     acc = {'iasi': {k: [] for k in IASI_PROFILE_KEYS},
            'insitu': {k: [] for k in INSITU_PROFILE_KEYS},
@@ -190,68 +210,66 @@ def process_month(cfg):
     if insitu['status']:
         ref_lon, ref_lat, ref_time = reference_points(
             insitu, cfg['collocation_level_hpa'])
-        for date in dates:
-            for fname in orbit_files[date]:
-                orbit = read_iasi_orbit(fname, cfg['iasi_type'],
-                                        cfg['cost_threshold'],
-                                        reconstruct_ak=False)
-                if not orbit['status']:
-                    continue
-                if not np.allclose(orbit['pres'], grid):
-                    raise ValueError("%s: pressure grid differs from the "
-                                     "first orbit" % fname)
+        for fname in orbit_files:
+            orbit = read_iasi_orbit(fname, cfg['iasi_type'],
+                                    cfg['cost_threshold'],
+                                    reconstruct_ak=False)
+            if not orbit['status']:
+                continue
+            if not np.allclose(orbit['pres'], grid):
+                raise ValueError("%s: pressure grid differs from the "
+                                 "first file" % fname)
 
-                i, j, dx, dt = collocate(
-                    orbit['lon'], orbit['lat'], orbit['time'],
-                    ref_lon, ref_lat, ref_time,
-                    cfg['collocation_radius_km'],
-                    cfg['collocation_window_minutes'])
-                if i.size == 0:
-                    continue
-                log.info("%s: %d matches", os.path.basename(fname), i.size)
+            i, j, dx, dt = collocate(
+                orbit['lon'], orbit['lat'], orbit['time'],
+                ref_lon, ref_lat, ref_time,
+                cfg['collocation_radius_km'],
+                cfg['collocation_window_minutes'])
+            if i.size == 0:
+                continue
+            log.info("%s: %d matches", os.path.basename(fname), i.size)
 
-                for k in IASI_PROFILE_KEYS:
-                    acc['iasi'][k].append(orbit[k][i])
-                for k in INSITU_PROFILE_KEYS:
-                    acc['insitu'][k].append(insitu[k][j])
-                acc['orbit_file'].append(np.full(i.size, orbit['fname'],
-                                                 dtype=object))
-                acc['dx_km'].append(dx)
-                acc['dt_minutes'].append(dt)
+            for k in IASI_PROFILE_KEYS:
+                acc['iasi'][k].append(orbit[k][i])
+            for k in INSITU_PROFILE_KEYS:
+                acc['insitu'][k].append(insitu[k][j])
+            acc['orbit_file'].append(np.full(i.size, orbit['fname'],
+                                             dtype=object))
+            acc['dx_km'].append(dx)
+            acc['dt_minutes'].append(dt)
 
-                # expand kernels only for the matched profiles
-                rows = orbit['ak_index'][i]
-                unique = np.unique(rows[rows >= 0])
-                if unique.size:
-                    acc['ak'].append(reconstruct_kernels(orbit, unique))
-                new_row = np.full(i.size, -1)
-                for n, r in enumerate(unique):
-                    new_row[rows == r] = n_kernels + n
-                n_kernels += unique.size
-                acc['ak_index'].append(new_row)
+            # expand kernels only for the matched profiles
+            rows = orbit['ak_index'][i]
+            unique = np.unique(rows[rows >= 0])
+            if unique.size:
+                acc['ak'].append(reconstruct_kernels(orbit, unique))
+            new_row = np.full(i.size, -1)
+            for n, r in enumerate(unique):
+                new_row[rows == r] = n_kernels + n
+            n_kernels += unique.size
+            acc['ak_index'].append(new_row)
 
     nlev = grid.size
     n = sum(a.size for a in acc['dx_km'])
+    per_level = ('T', 'T_err', 'alt', 'lon', 'lat', 'time')
 
     def cat(parts, shape=()):
         return np.concatenate(parts) if parts else np.empty((0,) + shape)
 
-    res = {'pressure': grid, 'n_matches': n,
+    res = {'pressure': grid, 'n_matches': n, 'date': date,
            'iasi': {}, 'insitu': {}, 'match': {}}
     for k in IASI_PROFILE_KEYS:
-        res['iasi'][k] = cat(acc['iasi'][k], (nlev,) if k in
-                             ('T', 'T_err', 'T_ap') else ())
+        res['iasi'][k] = cat(acc['iasi'][k],
+                             (nlev,) if k in ('T', 'T_err', 'T_ap') else ())
     res['iasi']['orbit_file'] = cat(acc['orbit_file']).astype(object)
     res['iasi']['ak_index'] = cat(acc['ak_index']).astype(int)
-    res['iasi']['ak'] = cat(acc['ak'], (nlev, nlev)).astype('f4') \
-        if acc['ak'] else np.empty((0, nlev, nlev), 'f4')
+    res['iasi']['ak'] = cat(acc['ak'], (nlev, nlev)).astype('f4')
     for k in INSITU_PROFILE_KEYS:
-        shape = (nlev,) if k in ('T', 'T_err', 'alt', 'lon', 'lat',
-                                 'time') else ()
         if k in ('site', 'fname'):
             res['insitu'][k] = cat(acc['insitu'][k]).astype(object)
         else:
-            res['insitu'][k] = cat(acc['insitu'][k], shape)
+            res['insitu'][k] = cat(acc['insitu'][k],
+                                   (nlev,) if k in per_level else ())
     res['match']['dx_km'] = cat(acc['dx_km'])
     res['match']['dt_minutes'] = cat(acc['dt_minutes'])
     return res
@@ -278,6 +296,7 @@ def write_h5(fname, res, cfg):
                              'collocation_level_hpa'):
             v = cfg[k]
             h.attrs[k] = "none" if v is None else v
+        h.attrs['date'] = res['date'].isoformat()
         h.attrs['n_matches'] = res['n_matches']
         h.attrs['created'] = datetime.datetime.now(
             datetime.timezone.utc).isoformat()
@@ -291,29 +310,58 @@ def write_h5(fname, res, cfg):
                 _put(g, k, v)
 
 
-def output_name(cfg):
-    return "stratospheric_temp_mudb_%s_vs_%s_%04d%02d.h5" % (
+def output_file(cfg, date):
+    name = "stratospheric_temp_mudb_%s_vs_%s_%s.h5" % (
         cfg['iasi_type'].lower(), cfg['insitu_type'].lower(),
-        cfg['year'], cfg['month'])
+        date.strftime("%Y%m%d"))
+    return os.path.join(cfg['output_path'], date.strftime("%Y/%m"), name)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("config", help="JSON configuration file")
+    parser.add_argument("-i", "--index", type=int,
+                        default=os.environ.get("SLURM_ARRAY_TASK_ID"),
+                        help="day to process, 0 = start_date (default: "
+                             "$SLURM_ARRAY_TASK_ID)")
+    parser.add_argument("--n-days", action="store_true",
+                        help="print the number of days in the range "
+                             "(for sizing the array job) and exit")
+    parser.add_argument("--overwrite", action="store_true",
+                        help="redo days that already have an output file")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
                         format="%(asctime)s %(message)s")
 
     cfg = load_config(args.config)
-    res = process_month(cfg)
+    if args.n_days:
+        print(len(date_range(cfg['start_date'], cfg['end_date'])))
+        return 0
+    if args.index is None:
+        parser.error("no day selected: give -i/--index or set "
+                     "SLURM_ARRAY_TASK_ID")
+    try:
+        date = select_date(cfg, int(args.index))
+    except IndexError as err:
+        print("ERROR:", err, file=sys.stderr)
+        return 2
+
+    out = output_file(cfg, date)
+    if os.path.isfile(out) and not args.overwrite:
+        print("%s: %s already exists, skipping" % (date, out))
+        return 0
+
+    res = process_day(cfg, date)
+    if res is None:
+        print("%s: no %s data found below %s" %
+              (date, cfg['iasi_type'], cfg['iasi_path']))
+        return 0
     if res['n_matches'] == 0:
-        log.warning("no matches found for %04d-%02d", cfg['year'],
-                    cfg['month'])
-    os.makedirs(cfg['output_path'], exist_ok=True)
-    out = os.path.join(cfg['output_path'], output_name(cfg))
+        log.warning("%s: no matches found", date)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
     write_h5(out, res, cfg)
-    print("%d matches written to %s" % (res['n_matches'], out))
+    print("%s: %d matches written to %s" % (date, res['n_matches'], out))
     return 0
 
 

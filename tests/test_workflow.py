@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import readIasiTemperatures as ri                      # noqa: E402
 import readInsituTemperatures as rs                    # noqa: E402
-import stratospheric_temp_mudb_monthly as wf           # noqa: E402
+import stratospheric_temp_mudb_daily as wf             # noqa: E402
 
 NLEV = 101
 GRID = np.geomspace(0.005, 1100., NLEV)
@@ -82,7 +82,7 @@ def make_ims(path):
     return n_ker
 
 
-def make_gruan(path, u_temp=None):
+def make_gruan(path, u_temp=None, launch='2014-06-23 11:00:00'):
     path.parent.mkdir(parents=True, exist_ok=True)
     n = 3000
     t = np.arange(n, dtype='f8')
@@ -95,7 +95,7 @@ def make_gruan(path, u_temp=None):
 
         tv = f.createVariable('time', 'f8', ('time',))
         tv[:] = t
-        tv.units = 'seconds since 2014-06-23 11:00:00'
+        tv.units = 'seconds since ' + launch
         tv.calendar = 'gregorian'
         var('press', p)
         var('temp', 250 + 10 * np.log10(p))
@@ -126,8 +126,8 @@ def data(tmp_path):
 def config(d, **kw):
     cfg = {'iasi_path': str(d['iasi']), 'iasi_type': 'IMS',
            'insitu_path': str(d['insitu']), 'insitu_type': 'GRUAN',
-           'year': 2014, 'month': '06', 'collocation_radius_km': 25,
-           'collocation_window_minutes': 90,
+           'start_date': '2014-06-23', 'end_date': '2014-06-25',
+           'collocation_radius_km': 25, 'collocation_window_minutes': 90,
            'output_path': str(d['out'])}
     cfg.update(kw)
     return cfg
@@ -213,11 +213,13 @@ def test_unknown_types(data):
         ri.read_iasi_orbit('x', 'PWLR')
 
 
-def run(data, **kw):
+def run(data, index=0, extra=(), **kw):
     cfgfile = data['tmp'] / 'config.json'
     cfgfile.write_text(json.dumps(config(data, **kw)))
-    assert wf.main([str(cfgfile)]) == 0
-    return data['out'] / 'stratospheric_temp_mudb_ims_vs_gruan_201406.h5'
+    rc = wf.main([str(cfgfile), '-i', str(index), *extra])
+    assert rc == 0
+    name = 'stratospheric_temp_mudb_ims_vs_gruan_201406%02d.h5' % (23 + index)
+    return data['out'] / '2014/06' / name
 
 
 def test_workflow(data):
@@ -253,22 +255,82 @@ def test_radius_and_level(data):
     with h5py.File(run(data, collocation_radius_km=5)) as h:
         assert 0 < h.attrs['n_matches'] < N_RET - 2
     # collocating at 100 hPa uses the (drifted) position/time at that level
-    with h5py.File(run(data, collocation_level_hpa=100)) as h:
+    with h5py.File(run(data, extra=['--overwrite'],
+                       collocation_level_hpa=100)) as h:
         assert h.attrs['n_matches'] > 0
         assert h.attrs['collocation_level_hpa'] == 100
 
 
 def test_config_errors(data):
     bad = data['tmp'] / 'bad.json'
-    bad.write_text(json.dumps({'year': 2014}))
+    bad.write_text(json.dumps({'iasi_path': 'x'}))
     with pytest.raises(ValueError):
         wf.load_config(str(bad))
-    with pytest.raises(FileNotFoundError):
-        wf.process_month(wf.load_config(str(
-            _write(data['tmp'], config(data, year=1999)))))
+    cfg = wf.load_config(str(_write(data['tmp'], config(data))))
+    assert wf.process_day(cfg, datetime.date(1999, 1, 1)) is None
+    inverted = config(data, start_date='2014-06-25', end_date='2014-06-23')
+    with pytest.raises(ValueError):
+        wf.load_config(str(_write(data['tmp'], inverted)))
 
 
 def _write(tmp, cfg):
     p = tmp / 'c.json'
     p.write_text(json.dumps(cfg))
     return p
+
+
+def test_default_date_range_and_index(data):
+    cfg = {k: v for k, v in config(data).items()
+           if k not in ('start_date', 'end_date')}
+    cfg = wf.load_config(str(_write(data['tmp'], cfg)))
+    assert cfg['start_date'] == datetime.date(2007, 6, 1)
+    assert cfg['end_date'] == datetime.date(2016, 12, 31)
+    n = (datetime.date(2016, 12, 31) - datetime.date(2007, 6, 1)).days + 1
+    assert wf.select_date(cfg, 0) == datetime.date(2007, 6, 1)
+    assert wf.select_date(cfg, n - 1) == datetime.date(2016, 12, 31)
+    assert wf.select_date(cfg, 31) == datetime.date(2007, 7, 2)
+    with pytest.raises(IndexError):
+        wf.select_date(cfg, n)
+    with pytest.raises(IndexError):
+        wf.select_date(cfg, -1)
+
+
+def test_cli_n_days_index_env_and_errors(data, capsys, monkeypatch):
+    cfgfile = _write(data['tmp'], config(data))
+    assert wf.main([str(cfgfile), '--n-days']) == 0
+    assert capsys.readouterr().out.strip() == '3'
+    # index out of range -> error code, nothing written
+    assert wf.main([str(cfgfile), '-i', '3']) == 2
+    # no data for that day (06-24) -> clean exit, no file
+    assert wf.main([str(cfgfile), '-i', '1']) == 0
+    assert 'no IMS data' in capsys.readouterr().out
+    assert not (data['out']).exists()
+    # index from the SLURM environment variable
+    monkeypatch.setenv('SLURM_ARRAY_TASK_ID', '0')
+    assert wf.main([str(cfgfile)]) == 0
+    assert (data['out'] / '2014/06/stratospheric_temp_mudb_ims_vs_gruan_'
+            '20140623.h5').is_file()
+    monkeypatch.delenv('SLURM_ARRAY_TASK_ID')
+    with pytest.raises(SystemExit):
+        wf.main([str(cfgfile)])
+
+
+def test_skip_existing_and_overwrite(data, capsys):
+    h5 = run(data)
+    mtime = h5.stat().st_mtime_ns
+    run(data)
+    assert 'already exists' in capsys.readouterr().out
+    assert h5.stat().st_mtime_ns == mtime
+    run(data, extra=['--overwrite'])
+    assert h5.stat().st_mtime_ns > mtime
+
+
+def test_match_across_midnight(data):
+    # a sonde launched the evening before is found for the next day's IASI
+    make_gruan(data['insitu'] / '2014/LIN-RS-01_2_RS92-GDP_002_20140622T233000_1-000-001.nc',
+               launch='2014-06-22 23:30:00')
+    h5 = run(data, collocation_window_minutes=800)
+    with h5py.File(h5) as h:
+        assert h.attrs['n_matches'] == 2 * (N_RET - 2)
+        dt = np.sort(np.unique(np.round(h['match/dt_minutes'][:] / 10)))
+        assert dt[0] == 6 and dt[-1] == 75     # ~60 min and ~750 min

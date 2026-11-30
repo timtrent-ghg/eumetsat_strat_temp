@@ -1,27 +1,41 @@
 # IASI temperature vs in situ collocation
 
-Monthly collocation of IASI temperature profiles (RAL IMS; EUMETSAT PWLR
-to be added) with in situ profiles (GRUAN demo), written to HDF5.
+Daily collocation of IASI temperature profiles (RAL IMS; EUMETSAT PWLR to be
+added) with in situ profiles (GRUAN demo), written to HDF5. One day is
+processed per call so it can be run as a SLURM array job.
 
 ```bash
-python stratospheric_temp_mudb_monthly.py config.json -v
+python stratospheric_temp_mudb_daily.py config.json -i 42      # day 42 after start_date
+python stratospheric_temp_mudb_daily.py config.json --n-days   # size of the array
 ```
 
-See `config_example.json` for the inputs (IASI path/type, in situ path/type,
-year, month, radius in km, +/- time window in minutes).
+```bash
+#SBATCH --array=0-3501
+python stratospheric_temp_mudb_daily.py config.json   # uses $SLURM_ARRAY_TASK_ID
+```
+
+Index 0 is `start_date` (default 2007-06-01; default `end_date` 2016-12-31).
+Days that already have an output file are skipped (`--overwrite` to redo);
+a day with no IASI data writes nothing. See `config_example.json` for the
+inputs (IASI path/type, in situ path/type, radius in km, +/- time window in
+minutes).
 
 | File | Purpose |
 |------|---------|
-| `stratospheric_temp_mudb_monthly.py` | workflow: config, haversine collocation + time filter, HDF5 output |
-| `readIasiTemperatures.py` | one IASI orbit: T, uncertainty, a priori, cloud, lon/lat/time, reconstructed averaging kernels `(nkernels, nlev, nlev)` + `ak_index` map |
+| `stratospheric_temp_mudb_daily.py` | workflow: config, day selection, haversine collocation + time filter, HDF5 output |
+| `readIasiTemperatures.py` | one IASI file: T, uncertainty, a priori, cloud, lon/lat/time, reconstructed averaging kernels `(nkernels, nlev, nlev)` + `ak_index` map |
 | `readInsituTemperatures.py` | in situ profiles on the IASI pressure grid (GRUAN), with per-level lon/lat/time |
 | `ims_averaging_kernels.py` | kernel expansion, cumulative DOFS, altitude solver, plot |
 
 ## Data layout expected
-- IMS: `<iasi_path>/YYYY/MM/DD/*.nc` (one file per orbit)
-- GRUAN: `<insitu_path>/YYYY/*.nc` (launch date taken from the file name)
+- IMS: `<iasi_path>/YYYY/MM/DD/*.nc` (one file per 50-scan-line granule)
+- GRUAN: `<insitu_path>/YYYY/*.nc` (launch date taken from the file name;
+  sondes from the day before and after are also read, so matches across
+  midnight are found)
 
-## Output (`stratospheric_temp_mudb_<iasi>_vs_<insitu>_<YYYYMM>.h5`)
+## Output
+`<output_path>/YYYY/MM/stratospheric_temp_mudb_<iasi>_vs_<insitu>_YYYYMMDD.h5`
+
 `/pressure`, and for each match: `/iasi/*`, `/insitu/*`, `/match/dx_km`,
 `/match/dt_minutes` (IASI minus in situ). Kernels are stored once in
 `/iasi/ak` with `/iasi/ak_index` pointing at them (-1 = no kernel).

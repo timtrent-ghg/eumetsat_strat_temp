@@ -3,11 +3,11 @@
   "iasi_type": "IMS",
   "insitu_path": "/path/to/gruan",
   "insitu_type": "GRUAN",
-  "year": 2014,
-  "month": "06",
   "collocation_radius_km": 25,
   "collocation_window_minutes": 60,
 
+  "start_date": "2007-06-01",
+  "end_date": "2016-12-31",
   "output_path": "./output",
   "cost_threshold": 1000,
   "collocation_level_hpa": null
