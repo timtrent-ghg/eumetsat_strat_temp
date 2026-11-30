@@ -1,0 +1,85 @@
+# Output file format
+
+`stratospheric_temp_mudb_daily.py` writes one HDF5 file per day:
+
+```
+<output_path>/YYYY/MM/stratospheric_temp_mudb_<iasi>_vs_<insitu>_YYYYMMDD.h5
+```
+
+It holds one entry per collocated pair (a *match*): an IASI profile and the
+in situ profile it was matched to. Below, `n` is the number of matches and
+`101` the number of levels of the IASI pressure grid. A worked example is
+`example_data/expected_output/stratospheric_temp_mudb_ims_vs_gruan_20160101.h5`
+(n = 71).
+
+```
+file
+│
+├── /pressure                 (101)            IASI pressure grid, hPa
+│
+├── /iasi                     the IASI profile of each match
+│   ├── T, T_err, T_ap        (n, 101)         retrieved T, its uncertainty, a priori   [K]
+│   ├── ak                    (nk, 101, 101)   reconstructed averaging kernels
+│   ├── ak_index              (n)              row of `ak` for each match (-1 = none)
+│   ├── lon, lat, time        (n)              footprint position; time in s since 1970 UTC
+│   ├── psurf, surf_alt       (n)              surface pressure [hPa], altitude [m]
+│   ├── solzen                (n)              solar zenith angle [deg]
+│   ├── cloud_fraction        (n)
+│   ├── cloud_top             (n)              as stored in the IMS file ('cth')
+│   ├── Ts, Ts_unc            (n)              skin temperature and uncertainty [K]
+│   ├── ixt, iat              (n)              cross-track / along-track pixel index
+│   └── orbit_file            (n)              source granule file name
+│
+├── /insitu                   the in situ sounding of each match
+│   ├── T, T_err              (n, 101)         temperature, uncertainty on the IASI grid [K]
+│   ├── alt                   (n, 101)         altitude [m]
+│   ├── lon, lat, time        (n, 101)         balloon position and time at each level
+│   ├── launch_time           (n)              s since 1970 UTC
+│   ├── site, site_lon, site_lat, site_alt     (n)   site code, position, altitude [m]
+│   ├── tph_km                (n)              tropopause height [km]
+│   └── fname                 (n)              source file name
+│
+└── /match                    how the pair was collocated
+    ├── dx_km                 (n)              haversine distance to the reference point
+    ├── dt_minutes            (n)              IASI time minus in situ time
+    └── ref_lon, ref_lat, ref_time   (n)       the in situ point used for collocation
+```
+
+## File attributes
+The settings the file was made with: `iasi_type`, `insitu_type`,
+`iasi_path`, `insitu_path`, `output_path`, `collocation_radius_km`,
+`collocation_window_minutes`, `collocation_level_hpa` (`none` = launch point),
+`cost_threshold`; plus `collocation_reference` (the same in words), `date`,
+`n_matches`, `created` (UTC) and `description`.
+
+## Conventions
+- **Row alignment.** Row *i* of every `(n, ...)` array is the same match, so
+  `/iasi/T[i]` pairs with `/insitu/T[i]`.
+- **Times** are seconds since 1970-01-01 00:00:00 UTC; the unit is stored as
+  a `units` attribute on each dataset.
+- **Kernels.** `/iasi/ak` holds each kernel once, `nk <= n`, and
+  `/iasi/ak_index[i]` gives the kernel of match *i* (`-1` if the profile has
+  none). Rows of a kernel are the retrieved levels, columns the true
+  levels, so the in situ profile as IASI would see it is
+  `T_ap + A @ (T_insitu - T_ap)` (`ims_averaging_kernels.smooth_profile`).
+- **Missing values** are NaN: in situ levels the balloon did not reach
+  (above its burst height), and in `/insitu/lon|lat|time` also where the
+  sonde did not report a position. IASI levels below the surface are still
+  filled; mask them with `/iasi/psurf`.
+- **Reference point.** `/match/ref_*` is the in situ longitude, latitude and
+  time used for `dx_km` and `dt_minutes`: the launch site and time by
+  default, or the balloon's position and time at `collocation_level_hpa`.
+- A day with no matches still writes a file (`n_matches = 0`, empty
+  datasets).
+
+## Reading it
+```bash
+h5ls -r file.h5
+```
+```python
+import h5py
+with h5py.File("file.h5") as h:
+    T_iasi, T_sonde = h["iasi/T"][:], h["insitu/T"][:]     # (n, 101)
+    A = h["iasi/ak"][h["iasi/ak_index"][0]]                  # kernel of match 0
+    print(h.attrs["n_matches"], h["match/dx_km"][:5], A.shape)
+```

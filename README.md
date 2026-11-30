@@ -86,12 +86,10 @@ Plots (`plot_collocations.py`, also usable on any output file with
   midnight are found)
 
 ## Output
-`<output_path>/YYYY/MM/stratospheric_temp_mudb_<iasi>_vs_<insitu>_YYYYMMDD.h5`
-
-`/pressure`, and for each match: `/iasi/*`, `/insitu/*`, `/match/dx_km`,
-`/match/dt_minutes` (IASI minus in situ). Kernels are stored once in
-`/iasi/ak` with `/iasi/ak_index` pointing at them (-1 = no kernel).
-Times are seconds since 1970-01-01 UTC.
+`<output_path>/YYYY/MM/stratospheric_temp_mudb_<iasi>_vs_<insitu>_YYYYMMDD.h5`,
+one entry per match (IASI profile, in situ profile, distance and time
+difference, averaging kernels). The full structure is described in
+[OUTPUT_FORMAT.md](OUTPUT_FORMAT.md).
 
 ## Adding data sets
 - New in situ record: write a reader returning the dictionary documented in

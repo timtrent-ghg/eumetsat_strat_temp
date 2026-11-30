@@ -107,3 +107,18 @@ def test_matches_reference_output_file(tmp_path):
             else:
                 assert np.allclose(a, b, equal_nan=True, rtol=1e-6,
                                    atol=1e-6), name
+
+
+def test_output_format_doc_lists_every_dataset_and_attribute():
+    """OUTPUT_FORMAT.md must mention everything that is in the file."""
+    doc = (ROOT / "OUTPUT_FORMAT.md").read_text()
+    ref = DATA / "expected_output" / \
+        "stratospheric_temp_mudb_ims_vs_gruan_20160101.h5"
+    with h5py.File(ref) as h:
+        names = [k for k in h.attrs]
+        h.visititems(lambda n, o: names.append(n.split("/")[-1])
+                     if isinstance(o, h5py.Dataset) else None)
+        groups = list(h.keys())
+    missing = [n for n in set(names) if n not in doc]
+    assert not missing, "not documented in OUTPUT_FORMAT.md: %s" % missing
+    assert all("/" + g in doc for g in groups)

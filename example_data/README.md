@@ -26,15 +26,8 @@ is the collocation file that run produces: one entry per match
 (here 71), HDF5, times in seconds since 1970-01-01 UTC, pressure in hPa
 (the 101-level IASI grid). The plots in the same folder are drawn from it.
 
-| Group | Datasets (n = matches, 101 = levels) |
-|-------|--------------------------------------|
-| `/pressure` | (101) IASI pressure grid |
-| `/iasi` | `T`, `T_err`, `T_ap` (n, 101) retrieval, uncertainty, a priori (K); `lon`, `lat`, `time`, `psurf`, `surf_alt`, `solzen`, `cloud_fraction`, `cloud_top`, `Ts`, `Ts_unc`, `ixt`, `iat`, `orbit_file` (n); `ak` (n kernels, 101, 101) averaging kernels; `ak_index` (n) row of `ak` for each match, -1 = none |
-| `/insitu` | `T`, `T_err`, `alt` (n, 101) on the IASI grid; `lon`, `lat`, `time` (n, 101) balloon position/time at each level; `launch_time`, `site`, `site_lon`, `site_lat`, `site_alt`, `tph_km`, `fname` (n) |
-| `/match` | `dx_km`, `dt_minutes` (IASI minus in situ), `ref_lon`, `ref_lat`, `ref_time` (n) the in situ point used for collocation |
-
-File attributes record the settings (`collocation_radius_km`,
-`collocation_window_minutes`, `collocation_reference`, `date`, `n_matches`, ...).
+The structure of the file (groups, datasets, shapes, units, conventions) is
+described in [../OUTPUT_FORMAT.md](../OUTPUT_FORMAT.md).
 
 ```bash
 h5ls -r example_data/expected_output/*.h5          # list everything
