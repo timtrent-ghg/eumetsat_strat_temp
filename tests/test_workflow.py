@@ -162,6 +162,16 @@ def test_ims_orbit(data):
     assert np.allclose(ri.reconstruct_kernels(lazy, [1, 3]), o['ak'][[1, 3]])
 
 
+def test_html_instead_of_netcdf_gives_clear_error(data):
+    bad = data['iasi'] / '2014/06/24/fake.nc'
+    bad.parent.mkdir(parents=True)
+    bad.write_text('<!DOCTYPE html><html>login</html>')
+    with pytest.raises(OSError, match="HTML page"):
+        ri.read_iasi_orbit(str(bad), 'IMS')
+    with pytest.raises(OSError, match="not a netCDF"):
+        ri.read_iasi_pressure_grid(str(bad), 'IMS')
+
+
 def test_cost_threshold(data):
     o = ri.read_iasi_orbit(str(data['iasi'] / '2014/06/23/ims_orbit_001.nc'),
                            'IMS', cost_thresh=1.)

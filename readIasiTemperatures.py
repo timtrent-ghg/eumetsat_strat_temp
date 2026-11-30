@@ -72,8 +72,23 @@ def _nan(x):
 # ---------------------------------------------------------------------
 # IMS
 # ---------------------------------------------------------------------
+def check_netcdf(fname):
+    """Raise a clear error if ``fname`` is not a netCDF file.  A failed or
+    unauthenticated bulk download often leaves an HTML page (e.g. a login
+    form) behind under the data file's name."""
+    with open(fname, 'rb') as fobj:
+        head = fobj.read(8)
+    if head[:3] == b'CDF' or head[:4] == b'\x89HDF':
+        return
+    kind = " (looks like an HTML page, e.g. a login page from a failed " \
+           "download)" if head.lstrip()[:1] == b'<' else ""
+    raise OSError("%s is not a netCDF file%s; first bytes: %r" %
+                  (fname, kind, head))
+
+
 def read_ims_pressure_grid(fname):
     """Pressure grid (hPa) of an IMS file."""
+    check_netcdf(fname)
     with netCDF4.Dataset(fname, 'r') as f:
         return np.ma.getdata(f.variables['p'][:]).astype('f8')
 
@@ -85,6 +100,7 @@ def read_ims_orbit(fname, cost_thresh=1000., reconstruct_ak=True):
     ``jy < cost_thresh`` are returned.
     """
     orbit = {'status': False, 'fname': os.path.basename(fname)}
+    check_netcdf(fname)
 
     with netCDF4.Dataset(fname, 'r') as f:
         v = f.variables
