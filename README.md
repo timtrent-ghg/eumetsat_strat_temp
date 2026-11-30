@@ -65,7 +65,8 @@ ALL CHECKS PASSED
 It writes `example_output/collocations/2016/01/*.h5` (the collocations),
 `example_output/plots/*.png` and `example_output/config_used.json`, which you
 can copy as the starting point for the real configuration. Reference copies
-of the plots are in `example_data/expected_output/`.
+of the MUDB file and the plots are in `example_data/expected_output/`; its
+structure is described in `example_data/README.md`.
 
 Plots (`plot_collocations.py`, also usable on any output file with
 `python plot_collocations.py file.h5 -o plots/`):

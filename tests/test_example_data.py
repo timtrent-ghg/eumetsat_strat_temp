@@ -82,3 +82,28 @@ def test_run_example_script(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "ALL CHECKS PASSED" in out and "FAIL" not in out
     assert (tmp_path / "ex/config_used.json").is_file()
+
+
+def test_matches_reference_output_file(tmp_path):
+    """The committed reference MUDB file must be reproduced exactly, so an
+    accidental change of the results shows up here."""
+    ref = DATA / "expected_output" / \
+        "stratospheric_temp_mudb_ims_vs_gruan_20160101.h5"
+    assert ref.is_file()
+    with run(tmp_path) as new, h5py.File(ref) as old:
+        assert new.attrs["n_matches"] == old.attrs["n_matches"]
+        for key in ("collocation_radius_km", "collocation_window_minutes",
+                    "collocation_reference", "date"):
+            assert new.attrs[key] == old.attrs[key]
+        names = []
+        old.visititems(lambda n, o: names.append(n)
+                       if isinstance(o, h5py.Dataset) else None)
+        assert sorted(names) == sorted(
+            n for n in names if n in new), "datasets missing"
+        for name in names:
+            a, b = new[name][:], old[name][:]
+            if a.dtype.kind in "OS":
+                assert list(a) == list(b), name
+            else:
+                assert np.allclose(a, b, equal_nan=True, rtol=1e-6,
+                                   atol=1e-6), name
