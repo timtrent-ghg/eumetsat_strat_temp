@@ -65,7 +65,8 @@ def load(h5file):
                 ("insitu", "s_", ("T", "T_err", "lon", "lat", "launch_time",
                             "site", "site_lon", "site_lat", "tph_km") + CPT
                  + tuple(k + "_smoothed" for k in CPT)),
-                ("match", "m_", ("dx_km", "dt_minutes"))):
+                ("match", "m_", ("dx_km", "dt_minutes", "ref_lon",
+                                 "ref_lat", "ref_time"))):
             for k in names:
                 if k not in h[grp]:          # e.g. files without cold points
                     continue
@@ -306,6 +307,10 @@ def plot_map(m, outfile):
                                            m["s_lat"][j][ok[0]]),
                     textcoords="offset points", xytext=(-4, 5), fontsize=8,
                     color="C3", ha="right")
+    ref = np.unique(np.round(np.c_[m["m_ref_lon"], m["m_ref_lat"]], 4),
+                    axis=0)
+    ax.plot(ref[:, 0], ref[:, 1], "kX", ms=9, mfc="w", mew=1.5,
+            label="collocation reference point")
     ax.plot([], [], "-", color="C3", label="sonde drift")
     lat0 = float(np.nanmean(m["i_lat"]))
     ax.set_aspect(1.0 / np.cos(np.deg2rad(lat0)))
@@ -313,7 +318,8 @@ def plot_map(m, outfile):
     ax.set_ylabel("Latitude (deg N)")
     ax.grid(True, alpha=0.3)
     ax.legend(loc="lower right", fontsize=8)
-    ax.set_title("%s  %d matches" % (m["date"], m["n"]), fontsize=10)
+    ax.set_title("%s  %d matches\n(%s)" % (m["date"], m["n"],
+                                          m["reference"]), fontsize=10)
     fig.tight_layout()
     fig.savefig(outfile)
     plt.close(fig)

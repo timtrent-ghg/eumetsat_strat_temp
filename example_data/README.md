@@ -20,6 +20,33 @@ sonde, 32 from the 19:17 UTC overpass with the 16:48 sonde).
 Or run everything, with checks and plots, in one go: `python run_example.py`.
 `expected_output/` holds the plots that run produces, for comparison.
 
+## Two collocation references, for comparison
+The same IMS and GRUAN data are collocated twice, differing only in which
+point of the sonde is the reference for the distance and the time:
+
+```bash
+python run_example.py                          # launch site and launch time
+python run_example.py --level-hpa 100 -o example_output_100hpa   # position/time at 100 hPa
+```
+
+| | launch point (`expected_output/`) | at 100 hPa (`expected_output_100hpa/`) |
+|---|---|---|
+| matches | 71 (39 with the 10:48 sonde, 32 with 16:48) | 60 (30 and 30) |
+| reference point | 14.12 E, 52.21 N at 10:48 and 16:48 UTC | 14.52 E, 52.04 N at 11:36 UTC; 14.55 E, 51.77 N at 17:38 UTC |
+| dt (IASI minus reference) | -79 and +149 min | -127 and +99 min |
+| dx, median (range) | 70 km (12-100) | 70 km (11-99) |
+| IASI footprints in both sets | 49 | 49 (22 only in the launch set, 11 only in the 100 hPa set) |
+| RMS IASI - GRUAN, 300-1000 hPa, raw / with kernel | 1.31 / 1.06 K | 1.30 / 1.05 K |
+| RMS IASI - GRUAN, 5-50 hPa, raw / with kernel | 2.56 / 1.99 K | 2.38 / 1.71 K |
+| lapse-rate tropopause altitude, IASI minus sonde | -0.01 +/- 0.25 km | -0.00 +/- 0.24 km |
+| IASI cold point found | 64 of 71 | 57 of 60 |
+
+The 100 hPa reference follows the air the sonde sampled in the stratosphere
+(by then the balloon has drifted 33 and 57 km and about 50 minutes), and the stratospheric
+agreement is a little better (2.38 against 2.56 K raw). With two sondes on
+one day this is an illustration of the option, not evidence that one
+reference is better. The map in each folder marks the reference points.
+
 ## The MUDB output file
 `expected_output/stratospheric_temp_mudb_ims_vs_gruan_20160101.h5` (2.9 MB)
 is the collocation file that run produces: one entry per match

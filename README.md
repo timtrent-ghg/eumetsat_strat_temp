@@ -66,8 +66,11 @@ ALL CHECKS PASSED
 It writes `example_output/collocations/2016/01/*.h5` (the collocations),
 `example_output/plots/*.png` and `example_output/config_used.json`, which you
 can copy as the starting point for the real configuration. Reference copies
-of the MUDB file and the plots are in `example_data/expected_output/`; its
-structure is described in `example_data/README.md`.
+of the MUDB file and the plots are in `example_data/expected_output/`
+(collocated at the sonde's launch point) and
+`example_data/expected_output_100hpa/` (at its position and time at 100 hPa,
+`python run_example.py --level-hpa 100`); the two are compared in
+`example_data/README.md`, and the file structure is in `OUTPUT_FORMAT.md`.
 
 Plots (`plot_collocations.py`, also usable on any output file with
 `python plot_collocations.py file.h5 -o plots/`):

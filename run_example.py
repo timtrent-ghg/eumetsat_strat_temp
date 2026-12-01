@@ -7,10 +7,12 @@ data on JASMIN:
 
     python run_example.py                 # writes ./example_output
     python run_example.py -o /tmp/ims_test --no-plots
+    python run_example.py --level-hpa 100 -o example_output_100hpa
 
 It (1) checks the Python packages are installed, (2) collocates the 2 IMS
-granules with the 5 GRUAN sondes in example_data/, (3) checks the result
-against the known answer, and (4) draws the example plots.  Exit status is
+granules with the 5 GRUAN sondes in example_data/ (by default at the sonde's
+launch site and time, or at the sonde's position and time at --level-hpa),
+(3) checks the result against the known answer, and (4) draws the example plots.  Exit status is
 0 if every check passes.
 """
 
@@ -38,6 +40,10 @@ def check_packages():
     return True
 
 
+# number of matches of the example data for each collocation reference
+EXPECTED_MATCHES = {None: 71, 100.0: 60}
+
+
 def run_checks(h5file, cfg):
     """Compare the output with the known answer for the example data."""
     import h5py
@@ -52,7 +58,13 @@ def run_checks(h5file, cfg):
 
     with h5py.File(h5file, "r") as h:
         n = int(h.attrs["n_matches"])
-        check("71 collocated profiles", n == 71, "got %d" % n)
+        want = EXPECTED_MATCHES.get(cfg.get("collocation_level_hpa"))
+        if want is None:
+            check("some collocated profiles (no reference count for this "
+                  "level)", n > 0, "got %d" % n)
+        else:
+            check("%d collocated profiles" % want, n == want,
+                  "got %d" % n)
         if n == 0:
             return checks
         dx = h["match/dx_km"][:]
@@ -122,6 +134,10 @@ def main(argv=None):
     parser.add_argument("-o", "--outdir", default=str(HERE / "example_output"),
                         help="where to write results (default: "
                              "./example_output)")
+    parser.add_argument("-l", "--level-hpa", default=None,
+                        help="collocate at the sonde's position and time at "
+                             "this pressure (hPa) instead of its launch "
+                             "point (known answer: 100)")
     parser.add_argument("--no-plots", action="store_true")
     args = parser.parse_args(argv)
 
@@ -137,6 +153,8 @@ def main(argv=None):
     cfg["iasi_path"] = str(data / "IMS")
     cfg["insitu_path"] = str(data / "GRUAN" / "LIN")
     cfg["output_path"] = str(outdir / "collocations")
+    if args.level_hpa is not None:
+        cfg["collocation_level_hpa"] = wf.parse_level(args.level_hpa)
     outdir.mkdir(parents=True, exist_ok=True)
     cfg_file = outdir / "config_used.json"
     cfg_file.write_text(json.dumps(cfg, indent=2))
