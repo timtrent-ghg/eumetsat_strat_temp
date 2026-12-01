@@ -1,5 +1,6 @@
 """Unit tests for the cold-point tropopause."""
 
+import glob
 import sys
 from pathlib import Path
 
@@ -9,7 +10,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ims_averaging_kernels import profile_altitude_km    # noqa: E402
-from tropopause import cold_point, cold_points, interp_logp   # noqa: E402
+from tropopause import (cold_point, cold_points, interp_logp,       # noqa: E402
+                        lapse_rate_tropopause, lapse_rate_tropopauses,
+                        resample_logp)
 
 GRID = np.geomspace(0.005, 1100., 101)        # like the IASI grid
 
@@ -84,3 +87,92 @@ def test_profile_altitude():
     assert z[~below][-1] == pytest.approx(0.1)          # surface, km
     assert 15.5 < z[abs(GRID - 100).argmin()] < 18
     assert (np.diff(z[~below]) < 0).all()               # falls with pressure
+
+
+# ---------------------------------------------------------------------
+# lapse-rate (WMO) tropopause
+# ---------------------------------------------------------------------
+ROOT = Path(__file__).resolve().parents[1]
+REF_H5 = ROOT / "example_data/expected_output/" \
+    "stratospheric_temp_mudb_ims_vs_gruan_20160101.h5"
+needs_example = pytest.mark.skipif(not REF_H5.is_file(),
+                                   reason="example_data not present")
+
+
+def standard_atmosphere(p):
+    z = 44.33 * (1 - (p / 1013.25) ** 0.1903)          # km
+    return np.where(p > 226.32, 288.15 - 6.5 * z, 216.65)
+
+
+def test_lapse_rate_tropopause_standard_atmosphere():
+    # true tropopause: 11 km = 226.32 hPa.  On the coarse IASI grid the
+    # algorithm gives 218.74 hPa (identical to the lab's Cython code); on a
+    # fine grid it recovers the true value.
+    p, T = lapse_rate_tropopause(GRID, standard_atmosphere(GRID))
+    assert p == pytest.approx(218.74, abs=0.02)
+    assert T == pytest.approx(216.65, abs=0.5)
+    fine = np.geomspace(5., 1000., 2000)
+    pf, _ = lapse_rate_tropopause(fine, standard_atmosphere(fine))
+    assert pf == pytest.approx(226.32, abs=1.0)
+
+
+def test_lapse_rate_tropopause_none_found():
+    # lapse rate steeper than 2 K/km all the way up to 70 hPa: no tropopause
+    p = GRID[GRID >= 70]
+    z = 44.33 * (1 - (p / 1013.25) ** 0.1903)
+    assert np.isnan(lapse_rate_tropopause(p, 288.15 - 6.5 * z)[0])
+    # a gentle lapse rate (0.6 K/km) already meets the criterion at the
+    # 450 hPa lower limit, so the algorithm returns that limit
+    p0, _ = lapse_rate_tropopause(GRID, 250 + 10 * np.log10(GRID))
+    assert 400 < p0 < 460
+    assert np.isnan(lapse_rate_tropopause(GRID, np.full(101, np.nan))[0])
+    assert np.isnan(lapse_rate_tropopause(GRID[:3], np.array([1., 2, 3]))[0])
+
+
+def test_lapse_rate_tropopause_order_and_nans():
+    T = standard_atmosphere(GRID)
+    ref = lapse_rate_tropopause(GRID, T)
+    assert lapse_rate_tropopause(GRID[::-1], T[::-1]) == pytest.approx(ref)
+    T2 = T.copy()
+    T2[[2, 50]] = np.nan                    # levels are simply dropped
+    assert lapse_rate_tropopause(GRID, T2)[0] == pytest.approx(ref[0],
+                                                                abs=3)
+    p, t = lapse_rate_tropopauses(GRID, np.vstack([T, T]))
+    assert p == pytest.approx([ref[0]] * 2)
+
+
+def test_resample_logp_is_regular():
+    p = np.geomspace(1000., 5., 3000)
+    g, y = resample_logp(p, 250 + 10 * np.log10(p), 0.03)
+    assert np.allclose(np.diff(np.log(g)), 0.03)
+    assert np.allclose(y, 250 + 10 * np.log10(g))
+
+
+@needs_example
+def test_lapse_rate_tropopause_matches_the_cython_original():
+    """Reference values from compiling the lab's Cython
+    Helpers.TPH.find_tropopause and running it on the same profiles."""
+    import h5py
+    with h5py.File(REF_H5) as h:
+        p, T = h["pressure"][:], h["iasi/T"][:]
+    got, _ = lapse_rate_tropopauses(p, T)
+    cython = {0: 233.688, 1: 228.893, 2: 237.337, 3: 238.624, 4: 234.279,
+              5: 229.215, 40: 230.926, 70: 232.522}
+    for i, v in cython.items():
+        assert got[i] == pytest.approx(v, abs=0.01), i
+
+
+@needs_example
+def test_lapse_rate_tropopause_native_sondes_match_cython():
+    import netCDF4
+    expect = {"20160101T000000": 197.351, "20160101T060000": 225.369,
+              "20160101T120000": 226.115, "20160101T180000": 239.598,
+              "20160102T000000": 226.571}
+    for tag, v in expect.items():
+        fn = glob.glob(str(ROOT / "example_data/GRUAN/LIN/2016") +
+                       "/*%s*.nc" % tag)
+        f = netCDF4.Dataset(fn[0])
+        p = np.ma.filled(f["press"][:].astype(float), np.nan)
+        T = np.ma.filled(f["temp"][:].astype(float), np.nan)
+        assert lapse_rate_tropopause(p, T, resample_dlnp=0.03)[0] == \
+            pytest.approx(v, abs=0.01), tag

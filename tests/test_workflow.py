@@ -24,7 +24,7 @@ FAR = 17                    # retrieved profile far from the site
 SITE = (14.12, 52.21)
 
 
-def make_ims(path, cold_point_hpa=None):
+def make_ims(path, cold_point_hpa=None, t_of_p=None):
     day = (datetime.datetime(2014, 6, 23) -
            datetime.datetime(2000, 1, 1)).days
     rng = np.random.default_rng(1)
@@ -73,6 +73,8 @@ def make_ims(path, cold_point_hpa=None):
         T0 = 250 + 10 * np.log10(GRID)
         if cold_point_hpa:
             T0 = 215 + 4 * np.log(GRID / cold_point_hpa) ** 2
+        if t_of_p is not None:
+            T0 = t_of_p(GRID)
         var('t', ('ret', 'lev'), np.tile(T0, (N_RET, 1)))
         var('t_err', ('ret', 'lev'), np.full((N_RET, NLEV), .5))
         var('t_ap', ('band', 'lev'),
@@ -84,7 +86,7 @@ def make_ims(path, cold_point_hpa=None):
 
 
 def make_gruan(path, u_temp=None, launch='2014-06-23 11:00:00',
-               timestamp=None, cold_point_hpa=None):
+               timestamp=None, cold_point_hpa=None, t_of_p=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     n = 3000
     t = np.arange(n, dtype='f8')
@@ -100,7 +102,9 @@ def make_gruan(path, u_temp=None, launch='2014-06-23 11:00:00',
         tv.units = 'seconds since ' + launch
         tv.calendar = 'gregorian'
         var('press', p)
-        if cold_point_hpa:
+        if t_of_p is not None:
+            var('temp', t_of_p(p))
+        elif cold_point_hpa:
             var('temp', 215 + 4 * np.log(p / cold_point_hpa) ** 2)
         else:
             var('temp', 250 + 10 * np.log10(p))
@@ -472,3 +476,30 @@ def test_cpt_window_validation(data):
     cfg = wf.load_config(str(_write(data['tmp'],
                                     config(data, cpt_window_hpa=[50, 150]))))
     assert cfg['cpt_window_hpa'] == [50.0, 150.0]
+
+
+def _standard_atmosphere(p):
+    z = 44.33 * (1 - (p / 1013.25) ** 0.1903)
+    return np.where(p > 226.32, 288.15 - 6.5 * z, 216.65)
+
+
+def test_lapse_rate_tropopause_in_the_output(tmp_path):
+    iasi, gruan = tmp_path / 'iasi', tmp_path / 'gruan'
+    make_ims(iasi / '2014/06/23/ims_orbit_001.nc', t_of_p=_standard_atmosphere)
+    make_gruan(gruan / '2014/LIN-RS-01_2_RS92-GDP_002_20140623T110000_1-000-001.nc',
+               t_of_p=_standard_atmosphere)
+    d = {'iasi': iasi, 'insitu': gruan, 'out': tmp_path / 'out',
+         'tmp': tmp_path, 'n_ker': 6}
+    with h5py.File(run(d)) as h:
+        # IASI grid: 218.74 hPa (as the Cython original); the sonde, resampled
+        # from its fine sampling, recovers the true 226.3 hPa (11 km)
+        assert np.allclose(h['iasi/lrt_pressure'][:], 218.74, atol=0.05)
+        assert np.allclose(h['insitu/lrt_pressure'][:], 226.3, atol=3)
+        assert np.allclose(h['insitu/lrt_temperature'][:], 216.65, atol=0.5)
+        assert h['iasi/lrt_pressure'].attrs['units'] == 'hPa'
+        assert h['insitu/lrt_alt_km_smoothed'].attrs['units'] == 'km'
+        # the sonde's altitude is measured: 11 km at 226 hPa is not what
+        # make_gruan reports (alt = 100 + 5 t), so only check it is finite
+        assert np.isfinite(h['insitu/lrt_alt_km'][:]).all()
+        z = h['iasi/lrt_alt_km'][:]
+        assert np.all((z > 9) & (z < 13))          # hydrostatic: about 11 km

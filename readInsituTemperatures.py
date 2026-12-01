@@ -13,6 +13,9 @@ returns one dictionary, whatever the in situ record, with ``n`` profiles:
                             (n,) cold-point tropopause of the sounding at
                             its native resolution (hPa, K, km), NaN if it
                             has no distinct minimum in the window
+    lrt_pressure, lrt_temperature, lrt_alt_km
+                            (n,) lapse-rate (WMO) tropopause of the sounding
+                            (resampled to 3 % steps in pressure first)
     pres                    (nlev,) the IASI pressure grid (hPa)
     T, T_err                (n, nlev) temperature and uncertainty (K) on
                             ``pres`` (NaN outside the sounding's range)
@@ -37,7 +40,8 @@ import re
 import netCDF4
 import numpy as np
 
-from tropopause import DEFAULT_WINDOW_HPA, cold_point, interp_logp
+from tropopause import (DEFAULT_WINDOW_HPA, cold_point, interp_logp,
+                        lapse_rate_tropopause)
 
 log = logging.getLogger(__name__)
 
@@ -135,7 +139,8 @@ def read_gruan_temperatures(path, dates, pressure_grid,
     nlev = grid.size
     keys = ('fname', 'site', 'site_lon', 'site_lat', 'site_alt',
             'launch_time', 'tph_km', 'cpt_pressure', 'cpt_temperature',
-            'cpt_alt_km', 'T', 'T_err', 'alt', 'lon', 'lat', 'time')
+            'cpt_alt_km', 'lrt_pressure', 'lrt_temperature', 'lrt_alt_km',
+            'T', 'T_err', 'alt', 'lon', 'lat', 'time')
 
     # GRUAN can hold several files of the same ascent (reprocessed
     # versions, e.g. ..._1-000-001.nc, ..._1-000-003.nc, ..._2-000-002.nc).
@@ -169,6 +174,9 @@ def read_gruan_temperatures(path, dates, pressure_grid,
         # cold point at the sonde's own (fine) vertical resolution
         cpt_p, cpt_T = cold_point(p, T, cpt_window_hpa, refine=False)
         cpt_z = interp_logp(p, alt, cpt_p) / 1e3
+        # lapse-rate tropopause needs smooth data: resample first
+        lrt_p, lrt_T = lapse_rate_tropopause(p, T, resample_dlnp=0.03)
+        lrt_z = interp_logp(p, alt, lrt_p) / 1e3
 
         site = str(meta.get('g.General.SiteCode') or
                    os.path.basename(fname).split('-')[0])
@@ -186,6 +194,9 @@ def read_gruan_temperatures(path, dates, pressure_grid,
             'cpt_pressure': cpt_p,
             'cpt_temperature': cpt_T,
             'cpt_alt_km': cpt_z,
+            'lrt_pressure': lrt_p,
+            'lrt_temperature': lrt_T,
+            'lrt_alt_km': lrt_z,
             'T': interp_to_grid(grid, p, T),
             'T_err': interp_to_grid(grid, p, T_err),
             'alt': interp_to_grid(grid, p, alt),

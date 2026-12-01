@@ -71,7 +71,8 @@ from readIasiTemperatures import (IASI_PROFILE_KEYS, list_iasi_orbits,
                                   read_iasi_orbit, read_iasi_pressure_grid,
                                   reconstruct_kernels)
 from readInsituTemperatures import read_insitu_temperatures
-from tropopause import DEFAULT_WINDOW_HPA, cold_point, interp_logp
+from tropopause import (DEFAULT_WINDOW_HPA, cold_point, interp_logp,
+                        lapse_rate_tropopause)
 
 log = logging.getLogger("stratospheric_temp_mudb")
 
@@ -84,11 +85,14 @@ REQUIRED = ('iasi_path', 'iasi_type', 'insitu_path', 'insitu_type',
 
 INSITU_PROFILE_KEYS = ('site', 'fname', 'site_lon', 'site_lat', 'site_alt',
                        'launch_time', 'tph_km', 'cpt_pressure',
-                       'cpt_temperature', 'cpt_alt_km', 'T', 'T_err', 'alt',
+                       'cpt_temperature', 'cpt_alt_km', 'lrt_pressure',
+                       'lrt_temperature', 'lrt_alt_km', 'T', 'T_err', 'alt',
                        'lon', 'lat', 'time')
 
-# cold-point datasets added for IASI and (kernel-smoothed) in situ profiles
+# tropopause datasets added for IASI and (kernel-smoothed) in situ profiles:
+# cold point (cpt) and lapse-rate / WMO tropopause (lrt)
 CPT_KEYS = ('cpt_pressure', 'cpt_temperature', 'cpt_alt_km')
+LRT_KEYS = ('lrt_pressure', 'lrt_temperature', 'lrt_alt_km')
 
 UNITS = {
     'pressure': 'hPa', 'lon': 'degrees_east', 'lat': 'degrees_north',
@@ -102,6 +106,9 @@ UNITS = {
     'cpt_pressure': 'hPa', 'cpt_temperature': 'K', 'cpt_alt_km': 'km',
     'cpt_pressure_smoothed': 'hPa', 'cpt_temperature_smoothed': 'K',
     'cpt_alt_km_smoothed': 'km',
+    'lrt_pressure': 'hPa', 'lrt_temperature': 'K', 'lrt_alt_km': 'km',
+    'lrt_pressure_smoothed': 'hPa', 'lrt_temperature_smoothed': 'K',
+    'lrt_alt_km_smoothed': 'km',
     'ref_lon': 'degrees_east', 'ref_lat': 'degrees_north',
     'ref_time': 'seconds since 1970-01-01 00:00:00 UTC',
 }
@@ -344,7 +351,7 @@ def process_day(cfg, date):
                                    (nlev,) if k in per_level else ())
     res['match']['dx_km'] = cat(acc['dx_km'])
     res['match']['dt_minutes'] = cat(acc['dt_minutes'])
-    add_cold_points(res, tuple(cfg['cpt_window_hpa']))
+    add_tropopauses(res, tuple(cfg['cpt_window_hpa']))
     # the in situ point (x, y, t) each match was collocated at
     res['match']['ref_lon'] = cat(acc['ref_lon'])
     res['match']['ref_lat'] = cat(acc['ref_lat'])
@@ -352,37 +359,43 @@ def process_day(cfg, date):
     return res
 
 
-def add_cold_points(res, window):
-    """Cold-point tropopause of every match, from
+def add_tropopauses(res, window):
+    """Cold-point and lapse-rate (WMO) tropopause of every match, from
 
     /iasi    the IASI retrieval,
     /insitu  the sounding at its native resolution (found by the reader) and
              ``*_smoothed``: the sounding as IASI would see it,
              T_ap + A (T_insitu - T_ap) -- the like-for-like comparison,
              since IASI cannot resolve a sharp minimum.
-    Each is (pressure hPa, temperature K, altitude km); NaN if the profile
-    has no distinct minimum in ``window`` (or, for the smoothed sounding,
-    no kernel).
+    Each is (pressure hPa, temperature K, altitude km); NaN where the
+    profile has no tropopause of that kind (``window`` is the cold-point
+    search window; for the smoothed sounding also where there is no kernel).
     """
     p, I, S = res['pressure'], res['iasi'], res['insitu']
     n = res['n_matches']
-    nan = lambda: np.full(n, np.nan)
-    ip, it, iz, sp, st, sz = (nan() for _ in range(6))
+    names = CPT_KEYS + LRT_KEYS
+    iasi = {k: np.full(n, np.nan) for k in names}
+    smooth = {k: np.full(n, np.nan) for k in names}
+
+    def fill(out, i, T, alt_km):
+        """cold point and lapse-rate tropopause of T into out[...][i]."""
+        for prefix, (pt, Tt) in (("cpt", cold_point(p, T, window)),
+                                 ("lrt", lapse_rate_tropopause(p, T))):
+            out[prefix + '_pressure'][i] = pt
+            out[prefix + '_temperature'][i] = Tt
+            out[prefix + '_alt_km'][i] = interp_logp(p, alt_km, pt)
+
     for i in range(n):
-        ip[i], it[i] = cold_point(p, I['T'][i], window)
-        if np.isfinite(ip[i]):
-            alt = profile_altitude_km(p, I['T'][i], I['psurf'][i],
-                                      I['surf_alt'][i], I['lat'][i])
-            iz[i] = interp_logp(p, alt, ip[i])
+        alt = profile_altitude_km(p, I['T'][i], I['psurf'][i],
+                                  I['surf_alt'][i], I['lat'][i])
+        fill(iasi, i, I['T'][i], alt)
         row = I['ak_index'][i]
         if row >= 0:
             Ts = smooth_profile(I['T_ap'][i], I['ak'][row], S['T'][i])
-            sp[i], st[i] = cold_point(p, Ts, window)
-            sz[i] = interp_logp(p, S['alt'][i] / 1e3, sp[i])
-    for key, a in zip(CPT_KEYS, (ip, it, iz)):
-        I[key] = a
-    for key, a in zip(CPT_KEYS, (sp, st, sz)):
-        S[key + '_smoothed'] = a
+            fill(smooth, i, Ts, S['alt'][i] / 1e3)
+    for k in names:
+        I[k] = iasi[k]
+        S[k + '_smoothed'] = smooth[k]
 
 
 # ---------------------------------------------------------------------

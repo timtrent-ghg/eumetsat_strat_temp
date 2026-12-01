@@ -89,6 +89,17 @@ def run_checks(h5file, cfg):
               (np.median(np.abs(cp[both] - sm[both])), both.sum())
               if both.any() else "none found")
 
+        lp = h["iasi/lrt_pressure"][:]
+        lsm = h["insitu/lrt_pressure_smoothed"][:]
+        check("lapse-rate (WMO) tropopause found for IASI, sonde and "
+              "smoothed sonde in every match",
+              np.isfinite(lp).all() and np.isfinite(lsm).all()
+              and np.isfinite(h["insitu/lrt_pressure"][:]).all())
+        dz = np.abs(h["iasi/lrt_alt_km"][:] - h["insitu/lrt_alt_km"][:])
+        check("IASI lapse-rate tropopause within 0.5 km of the sonde's "
+              "(median)", np.median(dz) < 0.5,
+              "median %.2f km" % np.median(dz))
+
         # applying the kernel to the sonde should bring it closer to IASI
         p = h["pressure"][:]
         strat = (p >= 5) & (p <= 50)

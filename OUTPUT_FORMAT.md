@@ -28,6 +28,7 @@ file
 │   ├── cloud_top             (n)              as stored in the IMS file ('cth')
 │   ├── Ts, Ts_unc            (n)              skin temperature and uncertainty [K]
 │   ├── cpt_pressure, cpt_temperature, cpt_alt_km   (n)   cold-point tropopause of the retrieval
+│   ├── lrt_pressure, lrt_temperature, lrt_alt_km   (n)   lapse-rate (WMO) tropopause of the retrieval
 │   ├── ixt, iat              (n)              cross-track / along-track pixel index
 │   └── orbit_file            (n)              source granule file name
 │
@@ -39,8 +40,10 @@ file
 │   ├── site, site_lon, site_lat, site_alt     (n)   site code, position, altitude [m]
 │   ├── tph_km                (n)              tropopause height [km]
 │   ├── cpt_pressure, cpt_temperature, cpt_alt_km   (n)   cold-point tropopause at the sonde's native resolution
+│   ├── lrt_pressure, lrt_temperature, lrt_alt_km   (n)   lapse-rate (WMO) tropopause at the sonde's native resolution
 │   ├── cpt_pressure_smoothed, cpt_temperature_smoothed, cpt_alt_km_smoothed   (n)
-│   │                                          cold point of the sonde as IASI would see it (kernel applied)
+│   ├── lrt_pressure_smoothed, lrt_temperature_smoothed, lrt_alt_km_smoothed   (n)
+│   │                                          the same for the sonde as IASI would see it (kernel applied)
 │   └── fname                 (n)              source file name
 │
 └── /match                    how the pair was collocated
@@ -84,6 +87,18 @@ The settings the file was made with: `iasi_type`, `insitu_type`,
   (native). IASI cannot resolve a sharp minimum, so compare IASI with
   `*_smoothed` (like for like) and use the native value as the truth: where
   the true tropopause is weak, the smoothed sonde has no cold point at all.
+- **Lapse-rate (WMO) tropopause** (`lrt_*`): the lowest level, between 75 and
+  450 hPa, at which the lapse rate falls to 2 K/km or less and stays below
+  2 K/km on average over the next 2 km (WMO 1957), using the algorithm of
+  Reichler et al. (2003); `tropopause.py` is a port of the lab's Cython
+  `Helpers.TPH.find_tropopause` and reproduces it. Unlike the cold point it
+  needs no search window and is found in almost every mid-latitude profile.
+  The sonde is resampled to 3 % steps in pressure first (neighbouring
+  samples a few metres apart are too noisy for a lapse rate); the result
+  agrees with GRUAN's own `tph_km` to a few hundred metres. On IASI's
+  coarse grid the pressure is only good to about the grid spacing (about
+  8 hPa at the tropopause; 218.7 against a true 226.3 hPa for a standard
+  atmosphere), which cannot be improved by the algorithm.
 - **Reference point.** `/match/ref_*` is the in situ longitude, latitude and
   time used for `dx_km` and `dt_minutes`: the launch site and time by
   default, or the balloon's position and time at `collocation_level_hpa`.
