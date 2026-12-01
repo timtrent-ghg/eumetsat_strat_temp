@@ -61,8 +61,8 @@ def test_plots_are_written(tmp_path):
     files = pc.make_all(str(h5), str(tmp_path / "plots"))
     names = sorted(Path(f).name for f in files)
     assert names == ["ak_1.png", "ak_2.png", "ak_matrix_1.png",
-                     "ak_matrix_2.png", "map.png", "profiles_1.png",
-                     "profiles_2.png", "statistics.png"]
+                     "ak_matrix_2.png", "cold_point.png", "map.png",
+                     "profiles_1.png", "profiles_2.png", "statistics.png"]
     for f in files:
         data = Path(f).read_bytes()
         assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 20000

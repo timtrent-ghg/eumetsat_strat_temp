@@ -9,6 +9,10 @@ returns one dictionary, whatever the in situ record, with ``n`` profiles:
     site_alt                (n,) m
     launch_time             (n,) seconds since 1970-01-01 00:00:00 UTC
     tph_km                  (n,) tropopause height (km), NaN if unknown
+    cpt_pressure, cpt_temperature, cpt_alt_km
+                            (n,) cold-point tropopause of the sounding at
+                            its native resolution (hPa, K, km), NaN if it
+                            has no distinct minimum in the window
     pres                    (nlev,) the IASI pressure grid (hPa)
     T, T_err                (n, nlev) temperature and uncertainty (K) on
                             ``pres`` (NaN outside the sounding's range)
@@ -32,6 +36,8 @@ import re
 
 import netCDF4
 import numpy as np
+
+from tropopause import DEFAULT_WINDOW_HPA, cold_point, interp_logp
 
 log = logging.getLogger(__name__)
 
@@ -112,7 +118,8 @@ def _gruan_files(path, dates):
     return files
 
 
-def read_gruan_temperatures(path, dates, pressure_grid):
+def read_gruan_temperatures(path, dates, pressure_grid,
+                            cpt_window_hpa=DEFAULT_WINDOW_HPA):
     """GRUAN radiosonde temperature profiles on the IASI pressure grid.
 
     The temperature uncertainty is the file's total ``u_temp``; if absent
@@ -127,8 +134,8 @@ def read_gruan_temperatures(path, dates, pressure_grid):
     grid = np.asarray(pressure_grid, 'f8')
     nlev = grid.size
     keys = ('fname', 'site', 'site_lon', 'site_lat', 'site_alt',
-            'launch_time', 'tph_km', 'T', 'T_err', 'alt', 'lon', 'lat',
-            'time')
+            'launch_time', 'tph_km', 'cpt_pressure', 'cpt_temperature',
+            'cpt_alt_km', 'T', 'T_err', 'alt', 'lon', 'lat', 'time')
 
     # GRUAN can hold several files of the same ascent (reprocessed
     # versions, e.g. ..._1-000-001.nc, ..._1-000-003.nc, ..._2-000-002.nc).
@@ -159,6 +166,10 @@ def read_gruan_temperatures(path, dates, pressure_grid):
         if (np.isfinite(p) & np.isfinite(T)).sum() < 10:
             continue
 
+        # cold point at the sonde's own (fine) vertical resolution
+        cpt_p, cpt_T = cold_point(p, T, cpt_window_hpa, refine=False)
+        cpt_z = interp_logp(p, alt, cpt_p) / 1e3
+
         site = str(meta.get('g.General.SiteCode') or
                    os.path.basename(fname).split('-')[0])
         rec = {
@@ -172,6 +183,9 @@ def read_gruan_temperatures(path, dates, pressure_grid):
             'launch_time': launch,
             'tph_km': _first_float(
                 meta.get('g.Ascent.TropopauseHeight')) / 1e3,
+            'cpt_pressure': cpt_p,
+            'cpt_temperature': cpt_T,
+            'cpt_alt_km': cpt_z,
             'T': interp_to_grid(grid, p, T),
             'T_err': interp_to_grid(grid, p, T_err),
             'alt': interp_to_grid(grid, p, alt),
@@ -214,12 +228,14 @@ INSITU_READERS = {
 }
 
 
-def read_insitu_temperatures(path, insitu_type, dates, pressure_grid):
+def read_insitu_temperatures(path, insitu_type, dates, pressure_grid,
+                             cpt_window_hpa=DEFAULT_WINDOW_HPA):
     """Read all in situ profiles of ``insitu_type`` launched on ``dates``
-    (list of datetime.date) on ``pressure_grid`` (hPa)."""
+    (list of datetime.date) on ``pressure_grid`` (hPa).  ``cpt_window_hpa``
+    is the pressure window searched for the cold-point tropopause."""
     try:
         reader = INSITU_READERS[insitu_type.upper()]
     except KeyError:
         raise ValueError("unknown in situ type %r, expected one of %s" %
                          (insitu_type, sorted(INSITU_READERS)))
-    return reader(path, dates, pressure_grid)
+    return reader(path, dates, pressure_grid, cpt_window_hpa)

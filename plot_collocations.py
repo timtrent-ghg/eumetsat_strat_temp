@@ -15,6 +15,10 @@ Writes (PNG):
     ak_matrix_<n>.png  the kernel matrix
     statistics.png     mean/std IASI - in situ over all matches, with and
                        without the kernel applied to the in situ profile
+    cold_point.png     cold-point tropopause (pressure, temperature,
+                       altitude): IASI against the sonde at native
+                       resolution and against the sonde seen through the
+                       IASI kernel
     map.png            IASI footprints, sonde launch site and sonde drift
 """
 
@@ -34,6 +38,7 @@ from ims_averaging_kernels import (alt_grav, cumulative_dofs,   # noqa: E402
                                    plot_t_ak, smooth_profile, surface_level)
 
 _EPOCH = datetime.datetime(1970, 1, 1)
+CPT = ("cpt_pressure", "cpt_temperature", "cpt_alt_km")
 
 
 def hhmm(t):
@@ -44,6 +49,8 @@ def load(h5file):
     """Read the datasets needed for plotting into one flat dictionary."""
     with h5py.File(h5file, "r") as h:
         m = {"n": int(h.attrs["n_matches"]),
+             "cpt_window": tuple(h.attrs["cpt_window_hpa"])
+             if "cpt_window_hpa" in h.attrs else None,
              "date": str(h.attrs["date"]),
              "reference": str(h.attrs["collocation_reference"]),
              "pressure": h["pressure"][:]}
@@ -52,11 +59,14 @@ def load(h5file):
         for grp, pre, names in (
                 ("iasi", "i_", ("T", "T_err", "T_ap", "lon", "lat", "time",
                           "psurf", "surf_alt", "cloud_fraction", "ak",
-                          "ak_index", "orbit_file")),
+                          "ak_index", "orbit_file") + CPT),
                 ("insitu", "s_", ("T", "T_err", "lon", "lat", "launch_time",
-                            "site", "site_lon", "site_lat", "tph_km")),
+                            "site", "site_lon", "site_lat", "tph_km") + CPT
+                 + tuple(k + "_smoothed" for k in CPT)),
                 ("match", "m_", ("dx_km", "dt_minutes"))):
             for k in names:
+                if k not in h[grp]:          # e.g. files without cold points
+                    continue
                 v = h[grp][k][:]
                 if v.dtype.kind == "O":
                     v = np.array([x.decode() if isinstance(x, bytes) else x
@@ -105,9 +115,17 @@ def plot_profiles(m, i, outfile):
     a1.plot(Ta[above], p[above], "0.5", ls="--", label="IASI a priori")
     a1.plot(Tg, p, "C3", lw=1.5, label="GRUAN sonde")
     a1.plot(Ts, p, "C1", lw=2, ls=":", label="GRUAN $\\times$ IASI kernel")
+    for key, mark, col, label in (
+            ("i_cpt_%s", "s", "C0", "IASI cold point"),
+            ("s_cpt_%s", "D", "C3", "GRUAN cold point"),
+            ("s_cpt_%s_smoothed", "^", "C1", "GRUAN $\\times$ kernel cold point")):
+        if (key % "pressure") in m and np.isfinite(m[key % "pressure"][i]):
+            a1.plot(m[key % "temperature"][i], m[key % "pressure"][i], mark,
+                    ms=9, mfc=col, mec="k", ls="none", label=label)
     a1.set_xlabel("Temperature (K)")
     _pressure_axis(a1)
-    a1.legend(loc="lower left", fontsize=8)
+    a1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=2,
+              fontsize=7)
 
     a2.axvline(0, color="k", lw=0.8)
     a2.fill_betweenx(p[above], -Te[above], Te[above], color="C0",
@@ -117,7 +135,8 @@ def plot_profiles(m, i, outfile):
             label="IASI $-$ (GRUAN $\\times$ kernel)")
     a2.set_xlabel("Temperature difference (K)")
     _pressure_axis(a2)
-    a2.legend(loc="lower left", fontsize=8)
+    a2.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=1,
+              fontsize=7)
 
     fig.suptitle(
         "%s  sonde launched %s UTC, IASI %s UTC\ndx %.0f km, dt %+.0f min, "
@@ -213,6 +232,52 @@ def plot_statistics(m, outfile, min_count=3):
     plt.close(fig)
 
 
+def plot_cold_point(m, outfile):
+    """IASI cold-point tropopause against the sonde's, in pressure,
+    temperature and altitude."""
+    series = (("sonde, native resolution", "", "o", "C3"),
+              ("sonde $\\times$ IASI kernel", "_smoothed", "^", "C1"))
+    panels = (("pressure", "pressure (hPa)"),
+              ("temperature", "temperature (K)"),
+              ("alt_km", "altitude (km)"))
+    fig, axes = plt.subplots(1, 3, figsize=(13, 4.6), dpi=130)
+    for ax, (name, label) in zip(axes, panels):
+        y = m["i_cpt_" + name]
+        allv = [y[np.isfinite(y)]]
+        for text, sfx, mark, col in series:
+            x = m["s_cpt_" + name + sfx]
+            ok = np.isfinite(x) & np.isfinite(y)
+            allv.append(x[np.isfinite(x)])
+            if not ok.any():
+                continue
+            d = y[ok] - x[ok]
+            ax.plot(x[ok], y[ok], mark, color=col, alpha=0.7, mec="k",
+                    mew=0.3, ms=6,
+                    label="%s: n=%d, IASI $-$ sonde %+.1f $\\pm$ %.1f" %
+                          (text, ok.sum(), d.mean(), d.std()))
+        v = np.concatenate(allv)
+        if v.size:
+            lo, hi = v.min(), v.max()
+            pad = 0.05 * (hi - lo if hi > lo else 1.0)
+            lim = (lo - pad, hi + pad)
+            ax.plot(lim, lim, "k--", lw=0.8)
+            ax.set_xlim(lim)
+            ax.set_ylim(lim)
+        ax.set_xlabel("Sonde cold-point " + label)
+        ax.set_ylabel("IASI cold-point " + label)
+        ax.grid(True, alpha=0.3, which="both")
+        ax.legend(loc="upper left", fontsize=7)
+    win = m["cpt_window"]
+    n_iasi = int(np.isfinite(m["i_cpt_pressure"]).sum())
+    fig.suptitle(
+        "%s: cold-point tropopause%s; IASI found in %d of %d matches" % (
+            m["date"], " (window %g-%g hPa)" % win if win else "", n_iasi,
+            m["n"]), fontsize=10)
+    fig.tight_layout()
+    fig.savefig(outfile)
+    plt.close(fig)
+
+
 def plot_map(m, outfile):
     fig, ax = plt.subplots(figsize=(7, 6), dpi=130)
     sc = ax.scatter(m["i_lon"], m["i_lat"], c=m["m_dx_km"], s=14,
@@ -259,6 +324,10 @@ def make_all(h5file, outdir):
         files += [prof_f, ak_f, mx_f]
     stat_f = os.path.join(outdir, "statistics.png")
     map_f = os.path.join(outdir, "map.png")
+    cpt_f = os.path.join(outdir, "cold_point.png")
+    if "i_cpt_pressure" in m:
+        plot_cold_point(m, cpt_f)
+        files.append(cpt_f)
     if (m["i_ak_index"] >= 0).any():
         plot_statistics(m, stat_f)
         files.append(stat_f)

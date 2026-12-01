@@ -10,5 +10,6 @@
   "end_date": "2016-12-31",
   "output_path": "./output",
   "cost_threshold": 1000,
-  "collocation_level_hpa": 100
+  "collocation_level_hpa": 100,
+  "cpt_window_hpa": [100, 300]
 }

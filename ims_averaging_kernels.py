@@ -127,6 +127,24 @@ def alt_grav(s_alt, lat, t, p_levs):
     return alt, grav
 
 
+def profile_altitude_km(p, T, psurf, surf_alt, lat):
+    """Altitude (km) of each level of one IASI profile.
+
+    p (nlev,) hPa, T (nlev,) K, psurf in hPa, surf_alt in metres, lat in
+    degrees.  The hydrostatic equation is integrated from the surface up;
+    levels below the surface are NaN.
+    """
+    p = np.asarray(p, float)
+    n = surface_level(p, psurf) + 1
+    pp = p[:n].copy()
+    pp[-1] = psurf
+    alt, _ = alt_grav([surf_alt], [lat], np.asarray(T, float)[None, :n],
+                      pp[None, :])
+    out = np.full(p.shape, np.nan)
+    out[:n] = alt[0]
+    return out
+
+
 def plot_t_ak(T_ak, alts, cdofs, outfile, title=None, tph_km=None,
               dofmax=12, ymax=70, dpi=300):
     """Plot temperature averaging kernels and cumulative DOFS vs altitude.

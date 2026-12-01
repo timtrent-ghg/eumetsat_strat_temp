@@ -27,6 +27,7 @@ file
 │   ├── cloud_fraction        (n)
 │   ├── cloud_top             (n)              as stored in the IMS file ('cth')
 │   ├── Ts, Ts_unc            (n)              skin temperature and uncertainty [K]
+│   ├── cpt_pressure, cpt_temperature, cpt_alt_km   (n)   cold-point tropopause of the retrieval
 │   ├── ixt, iat              (n)              cross-track / along-track pixel index
 │   └── orbit_file            (n)              source granule file name
 │
@@ -37,6 +38,9 @@ file
 │   ├── launch_time           (n)              s since 1970 UTC
 │   ├── site, site_lon, site_lat, site_alt     (n)   site code, position, altitude [m]
 │   ├── tph_km                (n)              tropopause height [km]
+│   ├── cpt_pressure, cpt_temperature, cpt_alt_km   (n)   cold-point tropopause at the sonde's native resolution
+│   ├── cpt_pressure_smoothed, cpt_temperature_smoothed, cpt_alt_km_smoothed   (n)
+│   │                                          cold point of the sonde as IASI would see it (kernel applied)
 │   └── fname                 (n)              source file name
 │
 └── /match                    how the pair was collocated
@@ -49,7 +53,7 @@ file
 The settings the file was made with: `iasi_type`, `insitu_type`,
 `iasi_path`, `insitu_path`, `output_path`, `collocation_radius_km`,
 `collocation_window_minutes`, `collocation_level_hpa` (`none` = launch point),
-`cost_threshold`; plus `collocation_reference` (the same in words), `date`,
+`cost_threshold`, `cpt_window_hpa`; plus `collocation_reference` (the same in words), `date`,
 `n_matches`, `created` (UTC) and `description`.
 
 ## Conventions
@@ -66,6 +70,20 @@ The settings the file was made with: `iasi_type`, `insitu_type`,
   (above its burst height), and in `/insitu/lon|lat|time` also where the
   sonde did not report a position. IASI levels below the surface are still
   filled; mask them with `/iasi/psurf`.
+- **Cold-point tropopause** (`cpt_*`): the coldest point of a profile within
+  the pressure window `cpt_window_hpa` (default 100-300 hPa, suited to
+  mid-latitudes; use e.g. 50-150 for the tropics), as pressure (hPa),
+  temperature (K) and altitude (km). It is NaN where the profile has no
+  distinct minimum inside the window (the coldest level is on the window
+  edge), so the window matters, and at mid-latitudes in winter a colder
+  lower-stratospheric minimum above the window is ignored on purpose.
+  IASI's altitude comes from the hydrostatic equation (surface altitude and
+  pressure, retrieved temperature); the sonde's is measured. `IASI` and
+  `insitu` values are refined between grid levels with a parabola in
+  ln(p) (IASI, smoothed sonde) or taken at the sonde's own resolution
+  (native). IASI cannot resolve a sharp minimum, so compare IASI with
+  `*_smoothed` (like for like) and use the native value as the truth: where
+  the true tropopause is weak, the smoothed sonde has no cold point at all.
 - **Reference point.** `/match/ref_*` is the in situ longitude, latitude and
   time used for `dx_km` and `dt_minutes`: the launch site and time by
   default, or the balloon's position and time at `collocation_level_hpa`.

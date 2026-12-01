@@ -73,6 +73,22 @@ def run_checks(h5file, cfg):
               tr.size > 0 and 8 < tr.min() and tr.max() < 14,
               "%.1f-%.1f" % (tr.min(), tr.max()) if tr.size else "")
 
+        # cold-point tropopause (IASI, sonde, sonde as IASI sees it)
+        cp = h["iasi/cpt_pressure"][:]
+        check("cold-point tropopause found for the sonde in every match",
+              np.isfinite(h["insitu/cpt_pressure"][:]).all())
+        check("cold-point tropopause found for IASI in most matches",
+              np.isfinite(cp).mean() > 0.5,
+              "%d of %d" % (np.isfinite(cp).sum(), n))
+        sm = h["insitu/cpt_pressure_smoothed"][:]
+        both = np.isfinite(cp) & np.isfinite(sm)
+        check("IASI and kernel-smoothed sonde cold points agree "
+              "(median |dp| < 15 hPa)",
+              both.any() and np.median(np.abs(cp[both] - sm[both])) < 15,
+              "median %.1f hPa over %d matches" %
+              (np.median(np.abs(cp[both] - sm[both])), both.sum())
+              if both.any() else "none found")
+
         # applying the kernel to the sonde should bring it closer to IASI
         p = h["pressure"][:]
         strat = (p >= 5) & (p <= 50)

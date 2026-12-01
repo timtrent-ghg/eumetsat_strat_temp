@@ -40,7 +40,8 @@ minutes).
 | `readIasiTemperatures.py` | one IASI file: T, uncertainty, a priori, cloud, lon/lat/time, reconstructed averaging kernels `(nkernels, nlev, nlev)` + `ak_index` map |
 | `readInsituTemperatures.py` | in situ profiles on the IASI pressure grid (GRUAN), with per-level lon/lat/time |
 | `ims_averaging_kernels.py` | kernel expansion, applying a kernel to a profile, cumulative DOFS, altitude solver |
-| `plot_collocations.py` | plots of the collocated profiles and kernels |
+| `tropopause.py` | cold-point tropopause of a profile (used for IASI and the sondes) |
+| `plot_collocations.py` | plots of the collocated profiles, kernels and cold points |
 | `run_example.py` | one-command self-test and plots on `example_data/` |
 
 ## Try it (before setting up JASMIN paths)
@@ -77,7 +78,15 @@ Plots (`plot_collocations.py`, also usable on any output file with
 | `ak_N.png` | reconstructed temperature averaging kernels and cumulative DOFS against altitude |
 | `ak_matrix_N.png` | the kernel matrix |
 | `statistics.png` | mean and std of IASI minus GRUAN over all matches |
+| `cold_point.png` | cold-point tropopause (pressure, temperature, altitude): IASI against the sonde, native and seen through the kernel |
 | `map.png` | IASI footprints, launch site and sonde drift |
+
+## Cold-point tropopause
+Each match carries the cold-point tropopause of the IASI profile, of the
+sonde at its native resolution, and of the sonde as IASI would see it
+(kernel applied); see [OUTPUT_FORMAT.md](OUTPUT_FORMAT.md). It is the
+coldest point within `cpt_window_hpa` (config; default `[100, 300]`, for
+mid-latitudes), and NaN if there is no distinct minimum in that window.
 
 ## Data layout expected
 - IMS: `<iasi_path>/YYYY/MM/DD/*.nc` (one file per 50-scan-line granule)

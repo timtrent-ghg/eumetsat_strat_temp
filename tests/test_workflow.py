@@ -24,7 +24,7 @@ FAR = 17                    # retrieved profile far from the site
 SITE = (14.12, 52.21)
 
 
-def make_ims(path):
+def make_ims(path, cold_point_hpa=None):
     day = (datetime.datetime(2014, 6, 23) -
            datetime.datetime(2000, 1, 1)).days
     rng = np.random.default_rng(1)
@@ -70,9 +70,10 @@ def make_ims(path):
             var(name, ('ret',), np.full(N_RET, val))
 
         var('p', ('lev',), GRID)
-        var('t', ('ret', 'lev'),
-            np.tile(250 + 10 * np.log10(GRID), (N_RET, 1)) +
-            k_ret[:, None] * 0.0)
+        T0 = 250 + 10 * np.log10(GRID)
+        if cold_point_hpa:
+            T0 = 215 + 4 * np.log(GRID / cold_point_hpa) ** 2
+        var('t', ('ret', 'lev'), np.tile(T0, (N_RET, 1)))
         var('t_err', ('ret', 'lev'), np.full((N_RET, NLEV), .5))
         var('t_ap', ('band', 'lev'),
             210 + np.arange(18)[:, None] + 0 * GRID[None, :])
@@ -83,7 +84,7 @@ def make_ims(path):
 
 
 def make_gruan(path, u_temp=None, launch='2014-06-23 11:00:00',
-               timestamp=None):
+               timestamp=None, cold_point_hpa=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     n = 3000
     t = np.arange(n, dtype='f8')
@@ -99,7 +100,10 @@ def make_gruan(path, u_temp=None, launch='2014-06-23 11:00:00',
         tv.units = 'seconds since ' + launch
         tv.calendar = 'gregorian'
         var('press', p)
-        var('temp', 250 + 10 * np.log10(p))
+        if cold_point_hpa:
+            var('temp', 215 + 4 * np.log(p / cold_point_hpa) ** 2)
+        else:
+            var('temp', 250 + 10 * np.log10(p))
         var('u_cor_temp', np.full(n, .3))
         var('u_std_temp', np.full(n, .1 * np.sqrt(10)))
         var('alt', 100. + t * 5)
@@ -428,3 +432,43 @@ def test_match_across_midnight(data):
         assert h.attrs['n_matches'] == 2 * (N_RET - 2)
         dt = np.sort(np.unique(np.round(h['match/dt_minutes'][:] / 10)))
         assert dt[0] == 6 and dt[-1] == 75     # ~60 min and ~750 min
+
+
+def test_cold_points_in_the_output(tmp_path):
+    iasi, gruan = tmp_path / 'iasi', tmp_path / 'gruan'
+    make_ims(iasi / '2014/06/23/ims_orbit_001.nc', cold_point_hpa=150.)
+    make_gruan(gruan / '2014/LIN-RS-01_2_RS92-GDP_002_20140623T110000_1-000-001.nc',
+               cold_point_hpa=150.)
+    d = {'iasi': iasi, 'insitu': gruan, 'out': tmp_path / 'out',
+         'tmp': tmp_path, 'n_ker': 6}
+    with h5py.File(run(d)) as h:
+        n = h.attrs['n_matches']
+        assert list(h.attrs['cpt_window_hpa']) == [100., 300.]
+        for g in ('iasi', 'insitu'):
+            assert np.allclose(h[g + '/cpt_pressure'][:], 150., rtol=0.02)
+            assert np.allclose(h[g + '/cpt_temperature'][:], 215., atol=0.1)
+        assert h['iasi/cpt_pressure'].attrs['units'] == 'hPa'
+        assert h['insitu/cpt_alt_km'].attrs['units'] == 'km'
+        # IASI altitude comes from the hydrostatic solver
+        z = h['iasi/cpt_alt_km'][:]
+        assert np.isfinite(z).all() and z.min() > 5
+        # smoothed sonde: defined exactly where a kernel exists
+        sm = h['insitu/cpt_pressure_smoothed'][:]
+        assert sm.shape == (n,)
+        has_ak = h['iasi/ak_index'][:] >= 0
+        assert not np.isfinite(sm[~has_ak]).any()
+
+
+def test_no_cold_point_gives_nan_not_an_error(data):
+    with h5py.File(run(data)) as h:             # monotonic synthetic T
+        assert np.isnan(h['iasi/cpt_pressure'][:]).all()
+        assert np.isnan(h['insitu/cpt_pressure'][:]).all()
+
+
+def test_cpt_window_validation(data):
+    with pytest.raises(ValueError):
+        wf.load_config(str(_write(data['tmp'],
+                                  config(data, cpt_window_hpa=[300, 100]))))
+    cfg = wf.load_config(str(_write(data['tmp'],
+                                    config(data, cpt_window_hpa=[50, 150]))))
+    assert cfg['cpt_window_hpa'] == [50.0, 150.0]

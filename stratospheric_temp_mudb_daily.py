@@ -37,6 +37,10 @@ and, optionally:
                                 site and launch time.  Needs a record with
                                 profile geometry (GRUAN); also settable with
                                 -l/--level-hpa, which overrides the config.
+    cpt_window_hpa              [low, high] pressure window (hPa) searched
+                                for the cold-point tropopause (default
+                                [100, 300], suits mid-latitudes; use e.g.
+                                [50, 150] in the tropics)
 
 Collocation: distance dx between each IASI profile and the in situ
 reference point is the haversine great-circle distance; profiles are kept
@@ -62,10 +66,12 @@ import sys
 import h5py
 import numpy as np
 
+from ims_averaging_kernels import profile_altitude_km, smooth_profile
 from readIasiTemperatures import (IASI_PROFILE_KEYS, list_iasi_orbits,
                                   read_iasi_orbit, read_iasi_pressure_grid,
                                   reconstruct_kernels)
 from readInsituTemperatures import read_insitu_temperatures
+from tropopause import DEFAULT_WINDOW_HPA, cold_point, interp_logp
 
 log = logging.getLogger("stratospheric_temp_mudb")
 
@@ -77,8 +83,12 @@ REQUIRED = ('iasi_path', 'iasi_type', 'insitu_path', 'insitu_type',
             'collocation_radius_km', 'collocation_window_minutes')
 
 INSITU_PROFILE_KEYS = ('site', 'fname', 'site_lon', 'site_lat', 'site_alt',
-                       'launch_time', 'tph_km', 'T', 'T_err', 'alt', 'lon',
-                       'lat', 'time')
+                       'launch_time', 'tph_km', 'cpt_pressure',
+                       'cpt_temperature', 'cpt_alt_km', 'T', 'T_err', 'alt',
+                       'lon', 'lat', 'time')
+
+# cold-point datasets added for IASI and (kernel-smoothed) in situ profiles
+CPT_KEYS = ('cpt_pressure', 'cpt_temperature', 'cpt_alt_km')
 
 UNITS = {
     'pressure': 'hPa', 'lon': 'degrees_east', 'lat': 'degrees_north',
@@ -89,6 +99,9 @@ UNITS = {
     'site_lon': 'degrees_east', 'site_lat': 'degrees_north',
     'site_alt': 'm', 'tph_km': 'km', 'alt': 'm', 'dx_km': 'km',
     'dt_minutes': 'minutes (IASI - in situ)',
+    'cpt_pressure': 'hPa', 'cpt_temperature': 'K', 'cpt_alt_km': 'km',
+    'cpt_pressure_smoothed': 'hPa', 'cpt_temperature_smoothed': 'K',
+    'cpt_alt_km_smoothed': 'km',
     'ref_lon': 'degrees_east', 'ref_lat': 'degrees_north',
     'ref_time': 'seconds since 1970-01-01 00:00:00 UTC',
 }
@@ -134,6 +147,11 @@ def load_config(path):
     cfg.setdefault('cost_threshold', 1000.)
     cfg['collocation_level_hpa'] = parse_level(
         cfg.get('collocation_level_hpa'))
+    window = cfg.get('cpt_window_hpa', list(DEFAULT_WINDOW_HPA))
+    if len(window) != 2 or not 0 < float(window[0]) < float(window[1]):
+        raise ValueError("cpt_window_hpa must be [low, high] in hPa with "
+                         "0 < low < high")
+    cfg['cpt_window_hpa'] = [float(window[0]), float(window[1])]
     return cfg
 
 
@@ -239,7 +257,8 @@ def process_day(cfg, date):
 
     insitu = read_insitu_temperatures(
         cfg['insitu_path'], cfg['insitu_type'],
-        [date - one_day, date, date + one_day], grid)
+        [date - one_day, date, date + one_day], grid,
+        cpt_window_hpa=tuple(cfg['cpt_window_hpa']))
     log.info("%s: %d %s profiles, %d IASI files", date,
              insitu['site'].size if insitu['status'] else 0,
              cfg['insitu_type'], len(orbit_files))
@@ -325,11 +344,45 @@ def process_day(cfg, date):
                                    (nlev,) if k in per_level else ())
     res['match']['dx_km'] = cat(acc['dx_km'])
     res['match']['dt_minutes'] = cat(acc['dt_minutes'])
+    add_cold_points(res, tuple(cfg['cpt_window_hpa']))
     # the in situ point (x, y, t) each match was collocated at
     res['match']['ref_lon'] = cat(acc['ref_lon'])
     res['match']['ref_lat'] = cat(acc['ref_lat'])
     res['match']['ref_time'] = cat(acc['ref_time'])
     return res
+
+
+def add_cold_points(res, window):
+    """Cold-point tropopause of every match, from
+
+    /iasi    the IASI retrieval,
+    /insitu  the sounding at its native resolution (found by the reader) and
+             ``*_smoothed``: the sounding as IASI would see it,
+             T_ap + A (T_insitu - T_ap) -- the like-for-like comparison,
+             since IASI cannot resolve a sharp minimum.
+    Each is (pressure hPa, temperature K, altitude km); NaN if the profile
+    has no distinct minimum in ``window`` (or, for the smoothed sounding,
+    no kernel).
+    """
+    p, I, S = res['pressure'], res['iasi'], res['insitu']
+    n = res['n_matches']
+    nan = lambda: np.full(n, np.nan)
+    ip, it, iz, sp, st, sz = (nan() for _ in range(6))
+    for i in range(n):
+        ip[i], it[i] = cold_point(p, I['T'][i], window)
+        if np.isfinite(ip[i]):
+            alt = profile_altitude_km(p, I['T'][i], I['psurf'][i],
+                                      I['surf_alt'][i], I['lat'][i])
+            iz[i] = interp_logp(p, alt, ip[i])
+        row = I['ak_index'][i]
+        if row >= 0:
+            Ts = smooth_profile(I['T_ap'][i], I['ak'][row], S['T'][i])
+            sp[i], st[i] = cold_point(p, Ts, window)
+            sz[i] = interp_logp(p, S['alt'][i] / 1e3, sp[i])
+    for key, a in zip(CPT_KEYS, (ip, it, iz)):
+        I[key] = a
+    for key, a in zip(CPT_KEYS, (sp, st, sz)):
+        S[key + '_smoothed'] = a
 
 
 # ---------------------------------------------------------------------
@@ -350,7 +403,7 @@ def _put(group, name, data):
 def write_h5(fname, res, cfg):
     with h5py.File(fname, 'w') as h:
         for k in REQUIRED + ('output_path', 'cost_threshold',
-                             'collocation_level_hpa'):
+                             'collocation_level_hpa', 'cpt_window_hpa'):
             v = cfg[k]
             h.attrs[k] = "none" if v is None else v
         level = cfg['collocation_level_hpa']

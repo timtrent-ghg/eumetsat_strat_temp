@@ -9,5 +9,6 @@
   "start_date": "2016-01-01",
   "end_date": "2016-01-01",
   "output_path": "output",
-  "collocation_level_hpa": null
+  "collocation_level_hpa": null,
+  "cpt_window_hpa": [100, 300]
 }
