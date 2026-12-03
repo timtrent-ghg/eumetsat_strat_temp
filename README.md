@@ -41,6 +41,7 @@ minutes).
 | `readInsituTemperatures.py` | in situ profiles on the IASI pressure grid (GRUAN), with per-level lon/lat/time |
 | `ims_averaging_kernels.py` | kernel expansion, applying a kernel to a profile, cumulative DOFS, altitude solver |
 | `tropopause.py` | cold-point and lapse-rate (WMO) tropopause of a profile |
+| `evaluation_metrics.py` | mean and median bias, MAD, Immler et al. (2010) uncertainty test, temporal stability (drift) of IASI minus reference |
 | `plot_collocations.py` | plots of the collocated profiles, kernels and cold points |
 | `run_example.py` | one-command self-test and plots on `example_data/` |
 
@@ -112,6 +113,20 @@ difference, averaging kernels). The full structure is described in
   `readInsituTemperatures.py` and register it in `INSITU_READERS`.
 - PWLR: implement `read_pwlr_orbit` / `read_pwlr_pressure_grid` in
   `readIasiTemperatures.py` (returns the same dictionary as the IMS reader).
+
+## Evaluation metrics
+`evaluation_metrics.py` implements the metrics of Trent et al. (2023) and the
+Water Vapour CCI, for x = IASI and y = reference, with inputs of shape
+`(n_matchups,)` or `(n_matchups, n_layers)` (NaN = missing):
+
+| Function | Metric |
+|----------|--------|
+| `mean_bias` | b = (1/N) sum(x_i - y_i) |
+| `median_bias` | b_median = median(x_i - y_i) |
+| `mad` | median abs((x_i - y_i) - b_median); `scale_to_sigma=True` multiplies by 1.4826 |
+| `within_uncertainty`, `fraction_within` | abs(x_i - y_i) < k sqrt(sigma_c^2 + u_x^2 + u_y^2) (Immler et al. 2010); compare with `EXPECTED_FRACTION[k]` |
+| `temporal_stability` | beta = d/dt b_median: line fitted to monthly median biases, K/decade, standard error allowing for lag-1 autocorrelation |
+| `summary` | all single-period metrics in one dict |
 
 ## Tests
 `python -m pytest tests` (synthetic IMS and GRUAN files, no data needed).
